@@ -21,14 +21,36 @@
         <!-- Header -->
         <header style="padding-bottom: 0; margin-bottom: 1rem;">
             {% if demo_notice %}<p role="status">演示模式：全部为模拟数据，不连接 Clash，不代表真实检测结果。</p>{% endif %}
-            <h1 style="margin-bottom: 0.2rem; font-size: 2rem;">
-                ⚡ <span style="color: #10b981;">NodeScope</span> 节点透镜
+            <h1>
+                <span>NodeScope</span> 节点透镜
             </h1>
             <p style="font-size: 0.85rem; margin-bottom: 0.5rem; opacity: 0.7;">
-                粘贴订阅 → 检测节点 → 对比风险 → 导出。配置和历史保存在本机，检测会访问外部服务。
+                检测当前订阅 → 对比节点风险 → 导出。配置和历史保存在本机，检测会访问外部服务。
             </p>
         </header>
 
+        <section class="results-section" aria-label="当前订阅检测">
+            <div class="results-header">
+                <div>
+                    <h3>当前 Clash Verge 订阅</h3>
+                    <p x-text="currentSubscriptionMessage" role="status"></p>
+                </div>
+                <div class="results-actions">
+                    <button type="button" @click="startCurrentCheck"
+                        :disabled="isRunning || isStarting || isRechecking" :aria-busy="isStarting || isRunning">
+                        <span x-show="!isStarting && !isRunning">检测当前订阅</span>
+                        <span x-show="isStarting">正在准备…</span>
+                        <span x-show="isRunning">检测中…</span>
+                    </button>
+                    <button type="button" class="secondary" @click="stopCheck" x-show="isRunning">停止检测</button>
+                </div>
+            </div>
+            <small>自动读取本机配置。检测期间会临时调整代理，完成后恢复原配置与节点选择。</small>
+            <p x-show="error" x-text="error" class="error-text" role="alert"></p>
+        </section>
+
+        <details @toggle="refreshManualEditor($event)">
+            <summary>手动粘贴订阅 / 检测设置</summary>
         <!-- Input Section (6:4 ratio) -->
         <div class="grid input-grid">
             <!-- YAML Input (60%) -->
@@ -145,7 +167,7 @@
 
 
                     <div class="button-group">
-                        <button @click="startCheck" :disabled="isRunning || !yamlContent.trim()" :aria-busy="isRunning">
+                        <button @click="startCheck" :disabled="isRunning || isStarting || isRechecking || !yamlContent.trim()" :aria-busy="isRunning || isStarting">
                             <span x-show="!isRunning">🚀 开始检测</span>
                             <span x-show="isRunning">检测中...</span>
                         </button>
@@ -171,12 +193,222 @@
                         <small x-show="webrtcError" class="error-text" x-text="webrtcError"
                             style="display: block; margin-top: 0.5rem;"></small>
                     </div>
-                    <small x-show="error" x-text="error" class="error-text"
-                        style="display: block; text-align: center; margin-top: 0.5rem; transition: all 0.3s ease;"></small>
                 </div>
             </div>
         </div>
+        </details>
 
+        <!-- Results Table -->
+        <section x-show="nodes.length > 0" class="results-section">
+            <div class="results-header">
+                <h3>节点列表 <span class="result-count" x-text="filteredNodes().length + ' / ' + nodes.length"></span></h3>
+
+                <!-- Compact Progress -->
+                <div x-show="showProgress"
+                    style="flex: 1; margin: 0 1.5rem; display: flex; flex-direction: column; justify-content: center; min-width: 200px;">
+                    <progress :value="progress" :max="total"
+                        style="width: 100%; height: 6px; margin-bottom: 2px;"></progress>
+                    <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: #888;">
+                        <span x-text="currentNode"
+                            style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px;"></span>
+                        <span x-text="`${progress}/${total}`"></span>
+                    </div>
+                </div>
+
+                <div class="results-actions">
+                    <button class="small outline" @click="cycleSortByScore" x-text="sortByScoreLabel()"></button>
+                    <a href="/api/report" role="button" class="small outline" download="nodescope-report.json">匿名报告</a>
+                    <button class="small" @click="exportYaml" :disabled="selected.length === 0">
+                        导出选中 (<span x-text="selected.length"></span>)
+                    </button>
+                </div>
+            </div>
+
+            <div class="screening-panel" aria-label="节点筛查">
+                <div class="screening-fields">
+                    <label>出口地区
+                        <input type="search" x-model="screening.region" @input.debounce.150ms="applyScreening" placeholder="新加坡 / SG" aria-label="筛查出口地区">
+                    </label>
+                    <label>网络类型
+                        <select x-model="screening.type" @change="$nextTick(() => applyScreening())" aria-label="筛查网络类型">
+                            <option value="">全部类型</option><option value="residential">住宅（无分歧）</option>
+                            <option value="datacenter">数据中心（无分歧）</option><option value="mobile">移动网络（无分歧）</option>
+                            <option value="isp">ISP（未证实住宅）</option><option value="unspecified">未细分</option>
+                            <option value="conflict">多源类型分歧</option><option value="unknown">类型未知</option>
+                        </select>
+                    </label>
+                    <label>污染度上限 %
+                        <input type="number" min="0" max="100" step="any" x-model="screening.maxPure" @input.debounce.150ms="applyScreening" placeholder="不限" aria-label="污染度上限">
+                    </label>
+                    <label class="low-risk-control"><input type="checkbox" x-model="screening.lowOnly" @change="$nextTick(() => applyScreening())">仅看低风险</label>
+                </div>
+                <div class="screening-actions">
+                    <span role="status" x-text="'符合 ' + filteredNodes().length + ' 个 · 已选 ' + selected.length + ' 个'"></span>
+                    <button type="button" class="small outline" @click="selectAll" :disabled="!filteredNodes().length">选择筛查结果</button>
+                    <button type="button" class="small secondary outline" @click="resetScreening">清空筛查</button>
+                </div>
+                <p class="screening-note">只筛选已有结果，不重复检测。低风险要求污染度≤20、综合分≤30、至少两个 DNSBL 源明确未命中；未知不算零分。</p>
+                <p role="alert" class="error-text" x-show="screeningError()" x-text="screeningError()"></p>
+                <details class="secondary-disclosure"><summary>更多筛查条件</summary>
+                    <div class="screening-fields">
+                        <label>节点关键词<input type="search" x-model="screening.keyword" @input.debounce.150ms="applyScreening" placeholder="名称、IP、ISP 或 ASN" aria-label="节点关键词"></label>
+                        <label>检测状态<select x-model="screening.status" @change="$nextTick(() => applyScreening())" aria-label="筛查检测状态">
+                            <option value="">全部状态</option><option value="low">符合低风险</option><option value="high">风险偏高</option>
+                            <option value="unknown">证据不足</option><option value="failed">检测失败</option><option value="pending">检测中</option><option value="other">未达低风险条件</option>
+                        </select></label>
+                    </div>
+                </details>
+            </div>
+            <div class="screening-empty" role="status" x-show="!filteredNodes().length && !screeningError()">没有符合条件的节点。可以清空或调整筛查条件；未测定的结果不会补成低风险。</div>
+            <div class="table-scroll compact-scroll" x-show="filteredNodes().length" role="region" aria-label="节点筛查结果" tabindex="0">
+                <table class="compact-table">
+                    <thead><tr>
+                        <th><input type="checkbox" @change="toggleAll" :checked="allVisibleSelected()" aria-label="选择当前筛查结果"></th>
+                        <th>节点</th><th>实测地区</th><th>污染度</th><th>类型</th><th>状态</th><th>证据</th>
+                    </tr></thead>
+                    <tbody><template x-for="node in filteredNodes()" :key="node.id">
+                        <tr :class="{'detail-selected': detailNodeId === node.id}">
+                            <td><input type="checkbox" :value="node.id" x-model="selected" :aria-label="'选择 ' + node.original_name"></td>
+                            <td class="node-name" x-text="node.original_name || node.name"></td>
+                            <td x-text="node.geo || '地区未测定'"></td>
+                            <td class="numeric" x-text="node.pure_score === 0 ? '0%' : (node.pure_score || '未测定')"></td>
+                            <td class="node-type" x-text="nodeTypeLabel(node)"></td>
+                            <td x-text="nodeStateLabel(node)"></td>
+                            <td><button type="button" class="small outline" @click="showNodeDetails(node)" :aria-expanded="detailNodeId === node.id" aria-controls="node-evidence" x-text="detailNodeId === node.id ? '收起' : '详情'"></button></td>
+                        </tr>
+                    </template></tbody>
+                </table>
+            </div>
+            <template x-if="focusedNode()">
+                <section id="node-evidence" class="evidence-panel" aria-label="节点检测证据">
+                    <div class="results-header"><h4 x-text="focusedNode().original_name || focusedNode().name"></h4>
+                        <button type="button" class="small secondary outline" @click="detailNodeId = null">关闭详情</button>
+                    </div>
+                    <p class="screening-note">逐源保留评分与类型。风险分越低越好，信任分越高越好；ISP 分类不单独证明住宅。</p>
+                    <p x-show="!(focusedNode().quality_sources || []).length">此记录没有五源证据。可重测补充，已有结果不会被当作零分。</p>
+                    <div class="source-grid"><template x-for="item in focusedNode().quality_sources || []" :key="item.source">
+                        <article class="source-evidence">
+                            <h5><a :href="item.url" target="_blank" rel="noopener noreferrer" x-text="item.title"></a></h5>
+                            <p class="source-score" x-text="item.risk_score != null ? '风险 ' + item.risk_score + '/100 ↓' : (item.trust_score != null ? '信任 ' + item.trust_score + '/100 ↑' : '评分未提供')"></p>
+                            <p x-text="item.ip_type || '类型未测定'"></p>
+                            <small x-show="item.asn_type" x-text="'ASN 类型：' + item.asn_type"></small>
+                            <small x-text="item.reason || (item.status === 'ok' ? '已取得数据' : '未取得有效证据')"></small>
+                            <small x-text="item.checked_at ? new Date(item.checked_at).toLocaleString() : '检测时间未知'"></small>
+                        </article>
+                    </template></div>
+                    <details class="secondary-disclosure"><summary>网络与附加检测</summary>
+                        <dl class="network-facts">
+                            <div><dt>出口 IP</dt><dd x-text="focusedNode().ip || '未知'"></dd></div>
+                            <div><dt>ISP / ASN</dt><dd x-text="[focusedNode().isp, focusedNode().asn].filter(Boolean).join(' / ') || '未知'"></dd></div>
+                            <div><dt>延迟</dt><dd x-text="formatDelay(focusedNode())"></dd></div>
+                            <div><dt>综合风险</dt><dd x-text="formatRiskScore(focusedNode())"></dd></div>
+                            <div><dt>DNS 泄漏</dt><dd x-text="focusedNode().dns_leak_state || 'unknown'"></dd></div>
+                            <div><dt>服务访问</dt><dd x-text="focusedNode().unlock_summary || '未检测'"></dd></div>
+                        </dl>
+                        <button type="button" class="small outline" @click="recheckNode(focusedNode())" :disabled="isRunning || isRechecking">重新检测此节点</button>
+                    </details>
+                </section>
+            </template>
+            <details class="technical-disclosure"><summary>完整技术指标与编辑操作</summary>
+            <div class="table-scroll" role="region" aria-label="节点检测结果，可横向滚动" tabindex="0">
+            <table role="grid">
+                <thead>
+                    <tr>
+                        <th><input type="checkbox" @change="toggleAll" :checked="allVisibleSelected()" aria-label="选择当前筛查结果"></th>
+                        <th>节点名</th>
+                        <th>IP</th>
+                        <th>延迟</th>
+                        <th>归属地</th>
+                        <th>ISP/ASN</th>
+                        <th @click="cycleSortByScore" style="cursor:pointer" title="按综合分排序">综合分</th>
+                        <th>风控</th>
+                        <th>多源纯净度 / 类型</th>
+                        <th>风险标记</th>
+                        <th>DNS 泄漏 <small style="opacity:0.6">仅供参考</small></th>
+                        <th x-show="config.unlock_enabled">解锁 <small style="opacity:0.6">仅供参考</small></th>
+                        <th x-show="config.ipv6_enabled">IPv6</th>
+                        <th x-show="config.fast_mode">共享</th>
+                        <th x-show="!config.fast_mode">Bot</th>
+                        <th>类型</th>
+                        <th>数据源</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="node in filteredNodes()" :key="node.id">
+                        <tr :class="{'degraded': node.source !== 'ping0'}">
+                            <td>
+                                <input type="checkbox" :value="node.id" x-model="selected">
+                            </td>
+                            <td>
+                                <span x-show="editingId !== node.id" x-text="node.name" @dblclick="startEdit(node)"
+                                    class="editable"></span>
+                                <input x-show="editingId === node.id" x-model="editValue" @blur="saveEdit(node)"
+                                    @keyup.enter="saveEdit(node)" @keyup.escape="cancelEdit" class="inline-edit">
+                            </td>
+                            <td x-text="node.ip"></td>
+                            <td><span :class="delayClass(node)" x-text="formatDelay(node)"></span></td>
+                            <td x-text="node.geo || '—'"></td>
+                            <td x-text="(node.isp || node.asn) ? ((node.isp || '') + (node.isp && node.asn ? ' · ' : '') + (node.asn || '')) : '—'"></td>
+                            <td><span :class="riskScoreClass(node.risk_level)" x-text="formatRiskScore(node)"></span></td>
+                            <td><span :class="getRiskClass(node.risk)" x-text="node.risk"></span></td>
+                            <td class="quality-cell">
+                                <small x-text="node.quality_risk || ''"></small>
+                                <details x-show="(node.quality_sources || []).length">
+                                    <summary x-text="node.quality_type || '来源结果'"></summary>
+                                    <template x-for="item in (node.quality_sources || [])" :key="item.source">
+                                        <p>
+                                            <a :href="item.url" target="_blank" rel="noopener noreferrer" x-text="item.title"></a>
+                                            <span x-text="item.risk_score != null ? ' 风险 ' + item.risk_score + '/100↓' : (item.trust_score != null ? ' 信任 ' + item.trust_score + '/100↑' : ' 风险未知')"></span>
+                                            <span x-text="' · ' + (item.ip_type || '类型未知')"></span>
+                                            <small x-show="item.reason" x-text="item.reason"></small>
+                                            <small x-text="(item.status === 'ok' ? '已取得数据' : item.status === 'partial' ? '仅基础信息' : '未测定') + ' · ' + (item.checked_at ? new Date(item.checked_at).toLocaleString() : '')"></small>
+                                        </p>
+                                    </template>
+                                </details>
+                                <span x-show="!(node.quality_sources || []).length">—</span>
+                            </td>
+                            <td><span :class="getRiskMark(node).cls" x-text="getRiskMark(node).text"></span></td>
+                            <td>
+                                <span x-show="node.dns_leak_state === 'leak'" class="risk-red"
+                                    x-text="'⚠ ' + (node.dns_ip || '')"></span>
+                                <span x-show="node.dns_leak_state === 'clean'" class="risk-green">✓ 代理</span>
+                                <span x-show="node.dns_leak_state !== 'leak' && node.dns_leak_state !== 'clean'">—</span>
+                            </td>
+                            <td x-show="config.unlock_enabled" x-text="node.unlock_summary || '—'"
+                                :title="node.unlock_summary || ''"></td>
+                            <td x-show="config.ipv6_enabled">
+                                <span x-show="node.ipv6" class="risk-green" x-text="formatIPv6(node)"></span>
+                                <span x-show="!node.ipv6">—</span>
+                            </td>
+                            <td x-show="config.fast_mode"><span :class="getSharedClass(node.shared)"
+                                    x-text="node.shared || 'N/A'"></span></td>
+                            <td x-show="!config.fast_mode"><span :class="getRiskClass(node.bot)"
+                                    x-text="node.bot || 'N/A'"></span></td>
+                            <td x-text="`${node.type || '未知'}|${node.native || '未知'}`" :title="node.multi_native_reason || ''"></td>
+                            <td>
+                                <span
+                                    :class="{'source-ping0': node.source === 'ping0', 'source-ippure': node.source === 'ippure'}"
+                                    x-text="node.source"></span>
+                            </td>
+                            <td>
+                                <button class="small outline" @click="startEdit(node)">✏️</button>
+                                <button class="small outline secondary" @click="recheckNode(node)"
+                                    :disabled="isRunning || isRechecking" title="重新检测此节点">
+                                    <span x-show="!isRechecking || editingId === node.id">🔄</span>
+                                    <span x-show="isRechecking && editingId !== node.id" style="opacity:0.5">⏳</span>
+                                </button>
+                                <button class="small outline danger" @click="deleteNode(node)">🗑️</button>
+                            </td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+            </div>
+            </details>
+        </section>
+
+        <details class="history-disclosure"><summary>历史记录与趋势</summary>
         <!-- History snapshots (read-only) -->
         <section class="results-section" style="margin-top: 1.5rem;">
             <div class="results-header">
@@ -320,111 +552,7 @@
             </div>
         </section>
 
-        <!-- Results Table -->
-        <section x-show="nodes.length > 0" class="results-section">
-            <div class="results-header">
-                <h3>节点列表 (<span x-text="nodes.length"></span>)</h3>
-
-                <!-- Compact Progress -->
-                <div x-show="showProgress"
-                    style="flex: 1; margin: 0 1.5rem; display: flex; flex-direction: column; justify-content: center; min-width: 200px;">
-                    <progress :value="progress" :max="total"
-                        style="width: 100%; height: 6px; margin-bottom: 2px;"></progress>
-                    <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: #888;">
-                        <span x-text="currentNode"
-                            style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px;"></span>
-                        <span x-text="`${progress}/${total}`"></span>
-                    </div>
-                </div>
-
-                <div class="results-actions">
-                    <button class="small outline" @click="cycleSortByScore" x-text="sortByScoreLabel()"></button>
-                    <a href="/api/report" role="button" class="small outline" download="nodescope-report.json">匿名报告</a>
-                    <button class="small" @click="exportYaml" :disabled="selected.length === 0">
-                        📥 导出选中 (<span x-text="selected.length"></span>)
-                    </button>
-                </div>
-            </div>
-
-            <div class="table-scroll" role="region" aria-label="节点检测结果，可横向滚动" tabindex="0">
-            <table role="grid">
-                <thead>
-                    <tr>
-                        <th><input type="checkbox" @change="toggleAll" :checked="selected.length === nodes.length"></th>
-                        <th>节点名</th>
-                        <th>IP</th>
-                        <th>延迟</th>
-                        <th>归属地</th>
-                        <th>ISP/ASN</th>
-                        <th @click="cycleSortByScore" style="cursor:pointer" title="按综合分排序">综合分</th>
-                        <th>风控</th>
-                        <th>风险标记</th>
-                        <th>DNS 泄漏 <small style="opacity:0.6">仅供参考</small></th>
-                        <th x-show="config.unlock_enabled">解锁 <small style="opacity:0.6">仅供参考</small></th>
-                        <th x-show="config.ipv6_enabled">IPv6</th>
-                        <th x-show="config.fast_mode">共享</th>
-                        <th x-show="!config.fast_mode">Bot</th>
-                        <th>类型</th>
-                        <th>数据源</th>
-                        <th>操作</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <template x-for="node in sortedNodes()" :key="node.id">
-                        <tr :class="{'degraded': node.source !== 'ping0'}">
-                            <td>
-                                <input type="checkbox" :value="node.id" x-model="selected">
-                            </td>
-                            <td>
-                                <span x-show="editingId !== node.id" x-text="node.name" @dblclick="startEdit(node)"
-                                    class="editable"></span>
-                                <input x-show="editingId === node.id" x-model="editValue" @blur="saveEdit(node)"
-                                    @keyup.enter="saveEdit(node)" @keyup.escape="cancelEdit" class="inline-edit">
-                            </td>
-                            <td x-text="node.ip"></td>
-                            <td><span :class="delayClass(node)" x-text="formatDelay(node)"></span></td>
-                            <td x-text="node.geo || '—'"></td>
-                            <td x-text="(node.isp || node.asn) ? ((node.isp || '') + (node.isp && node.asn ? ' · ' : '') + (node.asn || '')) : '—'"></td>
-                            <td><span :class="riskScoreClass(node.risk_level)" x-text="formatRiskScore(node)"></span></td>
-                            <td><span :class="getRiskClass(node.risk)" x-text="node.risk"></span></td>
-                            <td><span :class="getRiskMark(node).cls" x-text="getRiskMark(node).text"></span></td>
-                            <td>
-                                <span x-show="node.dns_leak_state === 'leak'" class="risk-red"
-                                    x-text="'⚠ ' + (node.dns_ip || '')"></span>
-                                <span x-show="node.dns_leak_state === 'clean'" class="risk-green">✓ 代理</span>
-                                <span x-show="node.dns_leak_state !== 'leak' && node.dns_leak_state !== 'clean'">—</span>
-                            </td>
-                            <td x-show="config.unlock_enabled" x-text="node.unlock_summary || '—'"
-                                :title="node.unlock_summary || ''"></td>
-                            <td x-show="config.ipv6_enabled">
-                                <span x-show="node.ipv6" class="risk-green" x-text="formatIPv6(node)"></span>
-                                <span x-show="!node.ipv6">—</span>
-                            </td>
-                            <td x-show="config.fast_mode"><span :class="getSharedClass(node.shared)"
-                                    x-text="node.shared || 'N/A'"></span></td>
-                            <td x-show="!config.fast_mode"><span :class="getRiskClass(node.bot)"
-                                    x-text="node.bot || 'N/A'"></span></td>
-                            <td x-text="`${node.type}|${node.native}`" :title="node.multi_native_reason || ''"></td>
-                            <td>
-                                <span
-                                    :class="{'source-ping0': node.source === 'ping0', 'source-ippure': node.source === 'ippure'}"
-                                    x-text="node.source"></span>
-                            </td>
-                            <td>
-                                <button class="small outline" @click="startEdit(node)">✏️</button>
-                                <button class="small outline secondary" @click="recheckNode(node)"
-                                    :disabled="isRunning || isRechecking" title="重新检测此节点">
-                                    <span x-show="!isRechecking || editingId === node.id">🔄</span>
-                                    <span x-show="isRechecking && editingId !== node.id" style="opacity:0.5">⏳</span>
-                                </button>
-                                <button class="small outline danger" @click="deleteNode(node)">🗑️</button>
-                            </td>
-                        </tr>
-                    </template>
-                </tbody>
-            </table>
-            </div>
-        </section>
+        </details>
 
         <!-- Export Modal -->
         <dialog x-ref="exportModal">
@@ -453,6 +581,7 @@
         </dialog>
     </main>
 
+    <script src="/static/js/screening.js"></script>
     <script src="/static/js/app.js"></script>
 </body>
 

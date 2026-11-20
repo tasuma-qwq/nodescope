@@ -26,11 +26,11 @@ class IPPureSource(BaseCheckSource):
                         result["pure_score"] = f"{f_score}%"
                         result["pure_emoji"] = self.get_emoji(result["pure_score"])
                     
-                    is_resi = data.get("isResidential", False)
-                    result["ip_attr"] = "住宅" if is_resi else "机房"
+                    is_resi = data.get("isResidential")
+                    result["ip_attr"] = "住宅" if is_resi is True else "非住宅（未细分）" if is_resi is False else "❓"
                     
-                    is_broad = data.get("isBroadcast", False)
-                    result["ip_src"] = "广播" if is_broad else "原生"
+                    is_broad = data.get("isBroadcast")
+                    result["ip_src"] = "广播" if is_broad is True else "原生" if is_broad is False else "❓"
                     
                     result["shared_emoji"] = ""
                     

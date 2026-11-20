@@ -11,6 +11,7 @@ class AppState:
         self.is_rechecking: bool = False
         self.nodes: List[Dict] = []
         self.original_yaml: Dict = {}
+        self.run_config: Dict = {}  # Private controller settings, never sent to the browser.
         self.progress: int = 0
         self.total: int = 0
         self.current_node: str = ""

@@ -50,11 +50,11 @@ async def test_single_proxy(controller: ClashController, checker: IPChecker, pro
     res = None
     
     if fast_mode:
-        res = await checker.check_fast(proxy=local_proxy, source=source, fallback=fallback)
+        res = await checker.check_fast(proxy=local_proxy, source=source, fallback=fallback, document_sources=True)
     else:
         # Browser Mode
         try:
-            res = await checker.check_browser(proxy=local_proxy)
+            res = await checker.check_browser(proxy=local_proxy, document_sources=True)
         except Exception as e:
             print(f"     Check error: {e}")
     
@@ -75,6 +75,9 @@ async def test_single_proxy(controller: ClashController, checker: IPChecker, pro
     if s_users != 'N/A':
         details_str += f" | 共享人数: {s_users}"
     print(details_str)
+    if res.get("quality_risk"):
+        print("  -> 多源纯净度: " + res["quality_risk"])
+        print("  -> 多源类型: " + res.get("quality_type", "未知"))
 
     # Numeric label convention (same as Web/one-click): 【8% 住宅|原生 综合12】
     if res.get("ip") in (None, "", "❓", "Error"):

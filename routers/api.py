@@ -9,11 +9,11 @@ import io
 import os
 from datetime import datetime
 from typing import Dict, List, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 # Local imports
 from state import state
-from schemas import StartRequest, UpdateNodeRequest, ExportRequest, RecheckRequest
+from schemas import StartRequest, CurrentSubscriptionRequest, UpdateNodeRequest, ExportRequest, RecheckRequest
 from core.clash_api import ClashController
 from core.risk_score import compute_risk_score
 from core.privacy import public_data
@@ -133,11 +133,17 @@ def _make_node_data(i, name, proxy, result) -> Dict:
         "multi_native": result.get("multi_native", ""),
         "multi_native_reason": result.get("multi_native_reason", ""),
         "multi_sources": result.get("multi_sources", []),
+        "quality_sources": result.get("quality_sources", []),
+        "quality_risk": result.get("quality_risk", ""),
+        "quality_type": result.get("quality_type", ""),
         "ipqs_fraud_score": result.get("ipqs_fraud_score"),
         "ipqs_veto": result.get("ipqs_veto", False),
         "abuse_score": result.get("abuse_score"),
         "dnsbl_hits": result.get("dnsbl_hits", []),
         "dnsbl_blacklisted": result.get("dnsbl_blacklisted", False),
+        "dnsbl_status": result.get("dnsbl_status", "unknown"),
+        "dnsbl_checked_zones": result.get("dnsbl_checked_zones", []),
+        "is_tor": result.get("is_tor"),
         "dns_leak": result.get("dns_leak"),
         "dns_leak_state": result.get("dns_leak_state", "unknown"),
         "dns_ip": result.get("dns_ip", ""),
@@ -332,6 +338,7 @@ async def _run_check(proxies: List[Dict], config: Dict):
                 result = await state.checker.check_fast(
                     proxy_url,
                     source=source,
+                    document_sources=True,
                     fallback=fallback,
                     enable_multi=config.get("enable_multi_source", True),
                     api_keys={k: config.get(k, "") for k in ("abuseipdb_key", "ip2location_key", "ipqs_key")},
@@ -342,7 +349,7 @@ async def _run_check(proxies: List[Dict], config: Dict):
                     ipv6_enabled=config.get("ipv6_enabled", False),
                 )
             else:
-                result = await state.checker.check_browser(proxy=proxy_url)
+                result = await state.checker.check_browser(proxy=proxy_url, document_sources=True)
 
             node_data = _make_node_data(i, name, proxy, result)
             if delay_task is not None:
@@ -532,6 +539,13 @@ async def _run_check_parallel(proxies, config, state, controller, source, fallba
         if not base:
             print("[Web] Parallel check skipped: no full Clash config with proxies")
             return False
+        get_configs = getattr(controller, "get_configs", None)
+        if get_configs is not None:
+            running = await get_configs()
+            if not running or not running.get("mode"):
+                return False
+            base = copy.deepcopy(base)
+            base["mode"] = running["mode"]
 
         ports = find_free_ports(len(names))
         if len(ports) < len(names):
@@ -563,6 +577,7 @@ async def _run_check_parallel(proxies, config, state, controller, source, fallba
                     state.checker.check_fast(
                         f"http://127.0.0.1:{port}",
                         source=source,
+                        document_sources=True,
                         fallback=fallback,
                         enable_multi=config.get("enable_multi_source", True),
                         api_keys={k: config.get(k, "") for k in ("abuseipdb_key", "ip2location_key", "ipqs_key")},
@@ -668,6 +683,10 @@ def _validate_options(config):
 
 def _load_subscription(content):
     data = yaml.load(content)
+    return _validate_subscription_data(data)
+
+
+def _validate_subscription_data(data):
     if not isinstance(data, dict):
         raise ValueError("YAML 顶层必须是包含 proxies 的对象")
     proxies = data.get("proxies")
@@ -732,75 +751,129 @@ async def start_check(request: StartRequest):
     
     try:
         data = _load_subscription(request.yaml_content)
-        proxies = data["proxies"]
-        
-        if not proxies:
-            raise HTTPException(status_code=400, detail="未找到 proxies 节点")
-        
-        # Initialize state
-        state.task_id = str(uuid.uuid4())
-        state.is_running = True
-        state.original_yaml = data
-        state.nodes = []
-        state.events = []  # Clear previous events
-        state.progress = 0
-        # Filter proxies based on skip keywords
-        skip_keywords_str = request.config.get("skip_keywords_str", "")
-        skip_keywords = [kw.strip() for kw in skip_keywords_str.split(",") if kw.strip()]
-        
-        active_proxies = []
-        for p in proxies:
-            name = p.get("name", "")
-            if skip_keywords and any(kw in name for kw in skip_keywords):
-                print(f"[Web] Skipping (in start): {name}")
-                continue
-            active_proxies.append(p)
-            
-            # Pre-fill node for immediate display
-            state.nodes.append({
-                "id": len(active_proxies) - 1,
-                "original_name": name,
-                "name": name,
-                "ip": "...",
-                "pure_score": "",
-                "risk": "",
-                "shared": "",
-                "type": "",
-                "native": "",
-                "source": "",
-                "geo": "",
-                "isp": "",
-                "asn": "",
-                "ip_type": "",
-                "multi_native": "",
-                "multi_native_reason": "",
-                "multi_sources": [],
-                "ipqs_fraud_score": None,
-                "ipqs_veto": False,
-                "abuse_score": None,
-                "dnsbl_hits": [],
-                "dnsbl_blacklisted": False,
-                "dns_leak": None,
-                "dns_leak_state": "unknown",
-                "dns_ip": "",
-                "unlock_summary": "",
-                "ipv6": "",
-                "delay_ms": None,
-                "risk_score": None,
-                "risk_level": "未知",
-                "status": "pending",
-                "proxy_config": p
-            })
-
-        state.total = len(active_proxies)
-        
-        # Prefer parallel (mihomo listeners); any failure falls back to serial.
-        state.task = asyncio.create_task(_run_check_with_parallel(active_proxies, request.config))
-        
-        return {"task_id": state.task_id, "total": state.total}
-    
+        return _queue_check(data, request.config)
     except (YAMLError, ValueError):
         raise HTTPException(status_code=400, detail="订阅格式无效：请检查 YAML、节点列表和名称")
+
+
+def _queue_check(data, config):
+    """Both inputs use one busy guard, state initialization and SSE workflow."""
+    if _busy():
+        raise HTTPException(status_code=409, detail="任务正在运行中")
+    skip_keywords = [kw.strip() for kw in config.get("skip_keywords_str", "").split(",") if kw.strip()]
+    active_proxies = [p for p in data["proxies"] if not any(kw in p["name"] for kw in skip_keywords)]
+    if not active_proxies:
+        raise HTTPException(status_code=400, detail="没有可检测节点，请检查订阅和跳过关键词")
+    state.task_id = str(uuid.uuid4())
+    state.is_running = True
+    state.original_yaml = data
+    state.run_config = copy.deepcopy(config)
+    state.nodes = []
+    state.events = []
+    state.progress = 0
+    for index, p in enumerate(active_proxies):
+        name = p["name"]
+        state.nodes.append({
+            "id": index,
+            "original_name": name,
+            "name": name,
+            "ip": "...",
+            "pure_score": "",
+            "risk": "",
+            "shared": "",
+            "type": "",
+            "native": "",
+            "source": "",
+            "geo": "",
+            "isp": "",
+            "asn": "",
+            "ip_type": "",
+            "multi_native": "",
+            "multi_native_reason": "",
+            "multi_sources": [],
+            "ipqs_fraud_score": None,
+            "ipqs_veto": False,
+            "abuse_score": None,
+            "dnsbl_hits": [],
+            "dnsbl_blacklisted": False,
+            "dns_leak": None,
+            "dns_leak_state": "unknown",
+            "dns_ip": "",
+            "unlock_summary": "",
+            "ipv6": "",
+            "delay_ms": None,
+            "risk_score": None,
+            "risk_level": "未知",
+            "status": "pending",
+            "proxy_config": p
+        })
+
+    state.total = len(active_proxies)
+    state.task = asyncio.create_task(_run_check_with_parallel(active_proxies, config))
+    return {"task_id": state.task_id, "total": state.total}
+
+
+def _read_current_subscription():
+    # Reuse the exact local discovery used by the one-click CLI. No YAML or
+    # controller credentials need to pass through browser requests/responses.
+    from one_click_check import APP_ROOT, current_profile_path, is_status_node, load_yaml
+
+    runtime = load_yaml(APP_ROOT / "clash-verge.yaml")
+    path, _name, _item = current_profile_path()
+    data = _validate_subscription_data(load_yaml(path))
+    data["proxies"] = [p for p in data["proxies"] if not is_status_node(p["name"])]
+    if not data["proxies"]:
+        raise ValueError("no detectable proxies")
+    address = runtime.get("external-controller", "127.0.0.1:9097")
+    parsed = urlsplit("http://" + address)
+    if (parsed.hostname not in {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"}
+            or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment
+            or parsed.port is None):
+        raise ValueError("local controller address unavailable")
+    host = "[::1]" if parsed.hostname in {"::1", "::"} else "127.0.0.1"
+    secret = runtime.get("secret", "")
+    if not isinstance(secret, str):
+        raise ValueError("local controller secret is invalid")
+    connection = {"clash_api_url": f"http://{host}:{parsed.port}", "clash_api_secret": secret}
+    return data, connection
+
+
+async def _current_subscription_or_error():
+    try:
+        return await asyncio.to_thread(_read_current_subscription)
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="无法读取当前订阅，请确认 Clash Verge Rev 已选中订阅并应用配置",
+        ) from None
+
+
+@router.get("/current-subscription")
+async def current_subscription_info():
+    data, _connection = await _current_subscription_or_error()
+    return {"available": True, "node_count": len(data["proxies"])}
+
+
+@router.post("/start-current")
+async def start_current_subscription(request: CurrentSubscriptionRequest):
+    if _busy():
+        raise HTTPException(status_code=409, detail="任务正在运行中，请等待配置恢复后再试")
+    _validate_options(request.config)
+    data, connection = await _current_subscription_or_error()
+    # Browser-supplied controller settings never override local discovery.
+    config = {**request.config, **connection, "history_auto_commit": False, "_current_subscription": True}
+    controller = ClashController(connection["clash_api_url"], connection["clash_api_secret"])
+    configs, proxies_state = await asyncio.gather(controller.get_configs(), controller.get_proxies())
+    if not configs or not proxies_state:
+        raise HTTPException(status_code=400, detail="无法连接本机 Clash 控制器，请确认 Clash Verge 正在运行")
+    names = [p["name"] for p in data["proxies"]]
+    if any(name not in proxies_state or not is_real_proxy(proxies_state[name]) for name in names):
+        raise HTTPException(status_code=409, detail="订阅与运行配置不同步，请在 Clash Verge 应用当前订阅后重试")
+    try:
+        config["selector_name"] = _resolve_selector(proxies_state, "", names)
+    except RuntimeError:
+        raise HTTPException(status_code=400, detail="当前订阅没有可切换的代理组，请在 Clash Verge 应用配置后重试") from None
+    return _queue_check(data, config)
 
 
 @router.get("/progress")
@@ -944,8 +1017,15 @@ async def _recheck_node(node_id: int, request: RecheckRequest):
     name = target_node["name"]
     original_name = target_node.get("original_name", name)
     
-    # Get config from request
-    config = request.config
+    # Keep automatically discovered controller credentials server-side when
+    # a user rechecks a node from the current-subscription workflow.
+    saved = getattr(state, "run_config", {})
+    config = {**saved, **request.config}
+    if saved.get("_current_subscription"):
+        for key in ("clash_api_url", "clash_api_secret", "selector_name"):
+            if key in saved:
+                config[key] = saved[key]
+    state.checker.clear_cache()
     if not config:
         print("[Warning] Received EMPTY config for recheck! This usually means frontend app.js is outdated (cached).")
 
@@ -1008,6 +1088,7 @@ async def _recheck_node(node_id: int, request: RecheckRequest):
             result = await state.checker.check_fast(
                 proxy_url,
                 source=source,
+                document_sources=True,
                 fallback=fallback,
                 enable_multi=config.get("enable_multi_source", True),
                 api_keys={k: config.get(k, "") for k in ("abuseipdb_key", "ip2location_key", "ipqs_key")},
@@ -1018,7 +1099,7 @@ async def _recheck_node(node_id: int, request: RecheckRequest):
             ipv6_enabled=config.get("ipv6_enabled", False),
         )
         else:
-            result = await state.checker.check_browser(proxy=proxy_url)
+            result = await state.checker.check_browser(proxy=proxy_url, document_sources=True)
 
         if delay_task is not None:
             try:

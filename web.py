@@ -3,6 +3,10 @@ NodeScope - Local Node Inspection Interface
 FastAPI backend with SSE progress and REST API
 """
 
+from core.console import configure_unicode_output
+
+configure_unicode_output()
+
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
@@ -39,6 +43,17 @@ app.add_middleware(LocalAccessMiddleware)
 async def invalid_request(request, error):
     # Pydantic's default error details include input values, possibly YAML/keys.
     return JSONResponse({"detail": "请求格式无效，请检查字段和数据长度"}, status_code=422)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request, error):
+    # Uvicorn still logs the original traceback; the browser gets a stable,
+    # credential-free JSON error rather than an unparseable plain-text body.
+    return JSONResponse(
+        {"detail": "检测服务发生内部错误，请稍后重试或查看本地服务日志"},
+        status_code=500,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 # Mount supporting static files
 static_dir = os.path.join(os.path.dirname(__file__), "static")

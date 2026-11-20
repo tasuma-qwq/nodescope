@@ -14,6 +14,7 @@ from .sources.ipqs import IPQSSource
 from .sources.dnsbl import DNSBLSource, DEFAULT_ZONES
 from .sources.dnsleak import DNSLeakSource
 from .sources.ipv6 import check as check_ipv6
+from .sources.document_quality import DocumentQualitySources, quality_summary
 from .unlock import format_unlock_summary, run_unlock_checks
 from utils.config_loader import load_config
 
@@ -95,10 +96,12 @@ class IPChecker:
         self.browser_source = BrowserSource(headless=headless)
         
         self.cache = {} # Map IP -> Result Dict
+        self.document_quality = DocumentQualitySources()
 
     def clear_cache(self):
         """Clears the IP result cache."""
         self.cache.clear()
+        self.document_quality.clear()
         print("[IPChecker] Cache cleared.")
 
     @property
@@ -359,11 +362,14 @@ class IPChecker:
             "dnsbl_hits": dnsbl_hits,
             "dnsbl_blacklisted": dnsbl_blacklisted,
             "dnsbl_reasons": dnsbl_reasons,
+            "dnsbl_status": (dnsbl_result or {}).get("status", "unknown"),
+            "dnsbl_checked_zones": list((dnsbl_result or {}).get("checked_zones") or []),
+            "dnsbl_unknown_zones": list((dnsbl_result or {}).get("unknown_zones") or []),
         }
 
     # --- Main Interface ---
 
-    async def check_browser(self, url="https://ippure.com/", proxy=None, timeout=20000):
+    async def check_browser(self, url="https://ippure.com/", proxy=None, timeout=20000, document_sources=False):
         """Full browser check"""
         
         # 1. Cleaner Fast IP & Cache Logic
@@ -373,7 +379,7 @@ class IPChecker:
             cached = self.cache[current_ip]
             if "bot_score" in cached:
                 print(f"     [Cache Hit] {current_ip}")
-                return cached
+                return await self._attach_document_sources(cached, proxy) if document_sources else cached
         
         if current_ip:
             print(f"     [New IP] {current_ip}")
@@ -391,11 +397,18 @@ class IPChecker:
         if result["ip"] != "❓" and result["pure_score"] != "❓":
             self.cache[result["ip"]] = result.copy()
             
-        return result
+        return await self._attach_document_sources(result, proxy) if document_sources else result
+
+    async def _attach_document_sources(self, result, proxy):
+        out = dict(result)
+        rows = await self.document_quality.check(result.get("ip"), proxy, result, self.ippure)
+        out["quality_sources"] = rows
+        out.update(quality_summary(rows))
+        return out
 
     async def check_fast(self, proxy=None, source="ping0", fallback=True, enable_multi=True, api_keys=None,
                          dnsbl_enabled=True, dnsbl_zones=None, dns_leak_enabled=True, unlock_enabled=False,
-                         ipv6_enabled=False):
+                         ipv6_enabled=False, document_sources=False):
         """
         Fast mode: Prioritizes source (ping0/ippure), falls back if enabled.
         Optionally overlays multi-source enrich fields when enable_multi is True.
@@ -439,6 +452,8 @@ class IPChecker:
 
         result = await self._attach_unlock(result, proxy, unlock_enabled)
         result = await self._attach_ipv6(result, proxy, ipv6_enabled)
+        if document_sources:
+            result = await self._attach_document_sources(result, proxy)
         return result
 
     async def _attach_ipv6(self, result, proxy, ipv6_enabled):

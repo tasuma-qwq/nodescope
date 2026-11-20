@@ -112,6 +112,16 @@ function gatherCandidates() {
     });
 }
 
+async function readApiResponse(response) {
+    try {
+        return await response.json();
+    } catch (error) {
+        throw new Error(response.ok
+            ? '服务返回了无法读取的数据，请刷新页面后重试。'
+            : `服务返回错误（HTTP ${response.status}），请稍后重试。`);
+    }
+}
+
 function app() {
     return {
         // State
@@ -122,7 +132,7 @@ function app() {
             clash_api_url: 'http://127.0.0.1:9097',
             clash_api_secret: '',
             // 可选配置
-            source: 'ping0',
+            source: 'ippure',
             fallback: true,
             output_suffix: '_checked',
             selector_name: 'GLOBAL',
@@ -143,6 +153,9 @@ function app() {
             ipv6_enabled: false
         },
         isRunning: false,
+        isStarting: false,
+        usingCurrentSubscription: false,
+        currentSubscriptionMessage: '自动读取 Clash Verge 当前选中的订阅，无需粘贴配置。',
         showProgress: false,
         progress: 0,
         total: 0,
@@ -150,6 +163,9 @@ function app() {
         nodes: [],
         selected: [],
         sortByScore: null,
+        screening: {region: '', type: '', maxPure: '', lowOnly: false, status: '', keyword: ''},
+        detailNodeId: null,
+        existingResultsLoaded: false,
         error: '',
 
         // Edit state
@@ -170,6 +186,8 @@ function app() {
         // Initialize CodeMirror (only once)
         init() {
             this.loadHistory();
+            this.loadCurrentSubscription();
+            this.loadExistingResults();
 
             // Prevent double initialization
             if (this.editor) return;
@@ -223,55 +241,138 @@ function app() {
         trendError: '',
 
         // Methods
+        async loadExistingResults() {
+            if (this.existingResultsLoaded) return;
+            this.existingResultsLoaded = true;
+            try {
+                const response = await fetch('/api/nodes');
+                const data = await readApiResponse(response);
+                if (!response.ok || this.isStarting || this.isRunning || !Array.isArray(data.nodes)) return;
+                this.nodes = data.nodes;
+                this.selected = [];
+                if (data.is_running) {
+                    this.total = data.nodes.length;
+                    this.progress = data.nodes.filter(node => node.status !== 'pending').length;
+                    this.isRunning = true;
+                    this.showProgress = true;
+                    this.connectSSE();
+                }
+            } catch (e) {
+                this.error = '暂时无法恢复上次结果，可点击检测当前订阅重新检测。';
+            }
+        },
+
+        filteredNodes() { return NodeScreening.filter(this.sortedNodes(), this.screening); },
+        nodeTypeLabel(node) { return NodeScreening.typeLabel(node); },
+        nodeStateLabel(node) { return NodeScreening.stateLabel(node); },
+        screeningError() {
+            return this.screening.maxPure !== '' && NodeScreening.number(this.screening.maxPure) === null
+                ? '污染度上限请输入 0 到 100 之间的数字。' : '';
+        },
+        focusedNode() { return this.nodes.find(node => node.id === this.detailNodeId) || null; },
+        showNodeDetails(node) { this.detailNodeId = this.detailNodeId === node.id ? null : node.id; },
+        applyScreening() {
+            const ids = new Set(this.filteredNodes().map(node => node.id));
+            this.selected = this.selected.filter(id => ids.has(Number(id)));
+            if (!ids.has(this.detailNodeId)) this.detailNodeId = null;
+        },
+        resetScreening() {
+            this.screening = {region: '', type: '', maxPure: '', lowOnly: false, status: '', keyword: ''};
+            this.detailNodeId = null;
+        },
+        allVisibleSelected() {
+            const visible = this.filteredNodes();
+            return visible.length > 0 && visible.every(node => this.selected.map(Number).includes(node.id));
+        },
+
+        refreshManualEditor(event) {
+            if (event.target.open && this.editor) {
+                this.$nextTick(() => this.editor.refresh());
+            }
+        },
+
+        async loadCurrentSubscription() {
+            try {
+                const response = await fetch('/api/current-subscription');
+                const data = await readApiResponse(response);
+                this.currentSubscriptionMessage = response.ok
+                    ? `当前订阅有 ${data.node_count} 个可检测节点，点击即可开始。`
+                    : (data.detail || '请先在 Clash Verge 选中并应用订阅。');
+            } catch (e) {
+                this.currentSubscriptionMessage = '暂时无法读取当前订阅，请确认本地服务和 Clash Verge 正在运行。';
+            }
+        },
+
+        async startCurrentCheck() {
+            return this.startDetection(true);
+        },
+
         async startCheck() {
+            return this.startDetection(false);
+        },
+
+        async startDetection(useCurrent) {
+            if (this.isStarting || this.isRunning || this.isRechecking) return;
+            this.isStarting = true;
             this.error = '';
             this.progress = 0;
-            this.isRechecking = false;
 
             try {
-                // Validate first
-                const validateRes = await fetch('/api/validate', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ yaml_content: this.yamlContent })
-                });
-
-                const validateData = await validateRes.json();
-                if (!validateData.valid) {
-                    this.error = validateData.error;
-                    return;
+                if (!useCurrent) {
+                    const validateRes = await fetch('/api/validate', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ yaml_content: this.yamlContent })
+                    });
+                    const validateData = await readApiResponse(validateRes);
+                    if (!validateData.valid) {
+                        this.error = validateData.error;
+                        return;
+                    }
                 }
 
                 // Start check
-                const startRes = await fetch('/api/start', {
+                const currentConfig = { ...this.config };
+                delete currentConfig.clash_api_url;
+                delete currentConfig.clash_api_secret;
+                delete currentConfig.selector_name;
+                const payload = useCurrent
+                    ? { config: currentConfig }
+                    : { yaml_content: this.yamlContent, config: this.config };
+                const startRes = await fetch(useCurrent ? '/api/start-current' : '/api/start', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        yaml_content: this.yamlContent,
-                        config: this.config
-                    })
+                    body: JSON.stringify(payload)
                 });
 
                 if (!startRes.ok) {
                     if (startRes.status === 409) {
-                        // Task is already running, just reconnect to SSE
-                        this.isRunning = true;
-                        this.showProgress = true;
-                        this.connectSSE();
-                        return;
+                        // A stale active profile also returns 409. Reconnect
+                        // only when a detection really is in progress.
+                        const statusRes = await fetch('/api/nodes');
+                        const status = await readApiResponse(statusRes);
+                        if (statusRes.ok && status.is_running) {
+                            this.isRunning = true;
+                            this.showProgress = true;
+                            this.connectSSE();
+                            return;
+                        }
                     }
-                    const err = await startRes.json();
-                    this.error = err.detail;
-                    setTimeout(() => { this.error = null; }, 3000);
+                    const err = await readApiResponse(startRes);
+                    this.error = typeof err.detail === 'string' ? err.detail : '检测未能启动，请检查订阅和检测设置。';
                     return;
                 }
 
-                const startData = await startRes.json();
+                const startData = await readApiResponse(startRes);
 
                 // Reset State for new run
                 this.progress = 0;
                 this.error = null;
                 this.total = startData.total;
+                this.usingCurrentSubscription = useCurrent;
+                if (useCurrent) {
+                    this.currentSubscriptionMessage = `正在检测当前订阅的 ${startData.total} 个节点。`;
+                }
 
                 this.isRunning = true;
                 this.showProgress = true;
@@ -279,9 +380,10 @@ function app() {
                 // Fetch initial nodes (pending state) immediately
                 try {
                     const nodesRes = await fetch('/api/nodes');
-                    const nodesData = await nodesRes.json();
+                    const nodesData = await readApiResponse(nodesRes);
                     this.nodes = nodesData.nodes;
-                    this.selected = this.nodes.map(n => n.id); // Default select all
+                    this.detailNodeId = null;
+                    this.selected = this.filteredNodes().map(n => n.id);
                 } catch (e) {
                     console.error("Initial nodes fetch failed", e);
                     this.nodes = [];
@@ -294,6 +396,8 @@ function app() {
 
             } catch (e) {
                 this.error = `请求失败: ${e.message}`;
+            } finally {
+                this.isStarting = false;
             }
         },
 
@@ -319,16 +423,21 @@ function app() {
                             this.nodes.push(data.node);
                             this.selected.push(data.node.id);
                         }
+                        this.applyScreening();
                     }
                 } else if (data.type === 'update') {
                     // Handle single node update
                     const idx = this.nodes.findIndex(n => n.id === data.node.id);
                     if (idx !== -1) {
                         this.nodes.splice(idx, 1, data.node);
+                        this.applyScreening();
                     }
                 } else if (data.type === 'complete') {
                     this.isRunning = false;
                     this.currentNode = '';
+                    if (this.usingCurrentSubscription) {
+                        this.currentSubscriptionMessage = `本次已检测 ${this.progress} / ${this.total} 个节点，可在下方查看结果。`;
+                    }
                     this.eventSource.close();
                     this.eventSource = null;
                     this.loadHistory();
@@ -337,6 +446,7 @@ function app() {
                     this.eventSource.close();
                     this.eventSource = null;
                 } else if (data.type === 'error') {
+                    this.error = data.error || '检测遇到问题，请检查 Clash Verge 状态。';
                     console.error('Node error:', data);
                 }
             };
@@ -667,7 +777,7 @@ function app() {
 
         // Selection
         selectAll() {
-            this.selected = this.nodes.map(n => n.id);
+            this.selected = this.filteredNodes().map(n => n.id);
         },
 
         selectNone() {
@@ -963,6 +1073,7 @@ function app() {
 
         // Export
         async exportYaml() {
+            this.applyScreening();
             if (this.selected.length === 0) {
                 alert('请先选择要导出的节点');
                 return;

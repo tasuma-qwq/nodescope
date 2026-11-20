@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 SNAPSHOT_DIR = "history"
 SNAPSHOT_FIELDS = [
+    "quality_sources", "quality_risk", "quality_type",
     "name", "original_name", "ip", "pure_score", "pure_emoji", "risk", "shared", "bot",
     "geo", "isp", "asn", "ip_type", "multi_native", "multi_native_reason",
     "dnsbl_blacklisted", "dnsbl_hits", "dns_leak_state", "dns_ip",

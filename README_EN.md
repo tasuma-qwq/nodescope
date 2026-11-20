@@ -34,14 +34,18 @@ Lower pollution / risk is better. Unknown is not zero. GeoIP consistency is not 
 
 ## Optional commands
 
+After a normal one-click check, enter a country such as `Singapore`, `SG`, or `新加坡` in the same console to see up to three distinct egress IP recommendations; press Enter to skip. This uses the completed measurements without another scan. Measured country, pollution ≤20%, risk ≤30, and at least two successful DNSBL queries without a listing decide eligibility. The optional `--find` command below can scan only one country and cache results for six hours; it does not import a subscription or select a recommended node.
+
 ```powershell
 .\start.cmd --help
 .\start.cmd --serial
 .\start.cmd --no-history
 .\start.cmd --trend keyword
+.\start.cmd --find Singapore
+.\start.cmd --find SG --top 5 --refresh
 ```
 
-These prepare the environment automatically and add `--unlock` by default. For direct Python use:
+These prepare the environment automatically. Normal detection adds `--unlock` by default; country search adds it only when explicitly requested. For direct Python use:
 
 ```powershell
 python -m venv .venv
@@ -52,6 +56,8 @@ python -m venv .venv
 Omit `--unlock` on the direct Python command to skip service probes.
 
 ## Privacy and development
+
+The optional Web UI (`python web.py`, after installing `requirements.txt`) also offers **检测当前订阅** at `http://127.0.0.1:8080/`. It reads the active local Clash Verge profile and controller settings server-side; no pasted YAML or manually entered controller key is needed. Manual input remains available in a collapsed section.
 
 Exported YAML contains proxy credentials; do not share it. Local history can contain node names and exit IPs. Configuration, `.env`, exports, history, logs and environments are ignored. Private operational Git history was not included.
 

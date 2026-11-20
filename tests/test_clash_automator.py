@@ -31,7 +31,8 @@ class FakeController:
 
 
 class FakeChecker:
-    async def check_fast(self, proxy=None, source="ping0", fallback=True):
+    async def check_fast(self, proxy=None, source="ping0", fallback=True, *, document_sources=False):
+        assert document_sources is True
         return {"ip": "1.2.3.4", "source": "ping0", "pure_score": "8%",
                 "ip_attr": "住宅", "ip_src": "原生"}
 

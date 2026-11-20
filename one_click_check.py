@@ -50,6 +50,11 @@ from core.subscription import (
 )
 from core.unlock import format_unlock_summary
 from core.risk_score import compute_risk_score
+from core.node_recommendations import (
+    REGIONS, format_recommendations, load_cached_results, name_matches_region,
+    normalize_region, observed_region, profile_fingerprint, recommend_nodes, save_cached_results,
+)
+from datetime import datetime, timezone
 
 
 APP_ROOT = Path(os.environ.get("APPDATA", str(Path.home() / ".config"))) / "io.github.clash-verge-rev.clash-verge-rev"
@@ -485,6 +490,12 @@ def _describe(row) -> str:
     return f"{row['name']}（{row['region']}, 污染{row['pure']:g}%, {kind}, 综合{row['risk']}{delay}{unlock}）"
 
 
+def print_quality_details(result):
+    if result.get("quality_risk"):
+        print("  多源纯净度：" + result["quality_risk"])
+        print("  多源类型：" + result.get("quality_type", "未知"))
+
+
 def print_usage_summary(results_by_name: Dict[str, Any]) -> None:
     """End-of-run hints: region overview + per-use picks. Never raises."""
     try:
@@ -640,6 +651,9 @@ def build_history_nodes(labels: Dict[str, str], results_by_name: Dict[str, Any])
             "asn": result.get("asn", ""),
             "ip_type": result.get("ip_type", ""),
             "multi_native": result.get("multi_native", ""),
+            "quality_sources": result.get("quality_sources", []),
+            "quality_risk": result.get("quality_risk", ""),
+            "quality_type": result.get("quality_type", ""),
             "dnsbl_blacklisted": bool(result.get("dnsbl_blacklisted")),
             "dns_leak_state": "unknown",
             "risk_score": risk.get("risk_score"),
@@ -739,6 +753,20 @@ def clean_old_exports(keep: int = 2) -> None:
         print(f"清理失败: {error}")
 
 
+class ClashRestoreError(RuntimeError):
+    """Stop detection when the user's previous routing could not be restored."""
+
+
+async def verify_restored_state(controller, selections, mode=None) -> None:
+    after = await controller.get_proxies()
+    if not after or any(after.get(group, {}).get("now") != picked for group, picked in selections.items()):
+        raise ClashRestoreError("未能确认原节点选择已恢复，请检查 Clash Verge 后再重试。")
+    if mode:
+        configs = await controller.get_configs()
+        if not configs or configs.get("mode") != mode:
+            raise ClashRestoreError("未能确认原代理模式已恢复，请检查 Clash Verge 后再重试。")
+
+
 async def run_parallel_check(
     controller: ClashController,
     checker: IPChecker,
@@ -748,6 +776,7 @@ async def run_parallel_check(
     labels: Dict[str, str],
     failures: List[str],
     results_out: Dict[str, Any] = None,
+    strict_restore: bool = False,
 ) -> bool:
     """mihomo listeners-based parallel check (same safety valve as the Web UI).
 
@@ -782,6 +811,12 @@ async def run_parallel_check(
         return False
 
     if not await controller.reload_config(new_cfg):
+        if strict_restore:
+            restored = await controller.reload_config(base)
+            await reapply_selections(controller, selections_before)
+            if not restored:
+                raise ClashRestoreError("临时配置载入失败，原配置也未能恢复，请先检查 Clash Verge。")
+            await verify_restored_state(controller, selections_before, base.get("mode"))
         print("并行前置不满足: 注入 listeners 失败，回退串行")
         return False
 
@@ -799,6 +834,7 @@ async def run_parallel_check(
                     dns_leak_enabled=False,
                     unlock_enabled=UNLOCK_ENABLED,
                     ipv6_enabled=True,
+                    document_sources=True,
                 )
                 for name in batch
             ]
@@ -838,14 +874,60 @@ async def run_parallel_check(
                     row = dict(result)
                     row["_delay"] = delay_by_name.get(name)
                     results_out[name] = row
+                print_quality_details(result)
         return True
     finally:
         restored = await controller.reload_config(base)
         print("已恢复 base 配置。" if restored else "恢复 base 配置失败，请手动检查 Clash 配置！")
         await reapply_selections(controller, selections_before)
+        if strict_restore:
+            if not restored:
+                raise ClashRestoreError("原配置恢复失败，已停止筛选，请先检查 Clash Verge。")
+            await verify_restored_state(controller, selections_before, base.get("mode"))
 
 
-async def main() -> int:
+def show_region_recommendations(results, region, top, checked_at) -> int:
+    report = recommend_nodes(results, region, limit=top)
+    text = format_recommendations(report, region, checked_at)
+    print(text)
+    try:
+        EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        path = EXPORTS_DIR / "推荐节点.txt"
+        path.write_text(text + "\n", encoding="utf-8")
+        print(f"\n推荐结果已保存：{path}")
+    except OSError:
+        print("提示：推荐文本未能写入磁盘，以上结果仍有效。")
+    return 0 if report["recommendations"] else 2
+
+
+def prompt_region_recommendations(results, checked_at, *, input_fn=None) -> None:
+    """Use this run's results in the same console, with no extra scan."""
+    if input_fn is None and not sys.stdin.isatty():
+        return
+    read = input if input_fn is None else input_fn
+    while True:
+        try:
+            query = read("\n想找哪个地区的干净节点？输入 新加坡 / 日本 / 美国，直接回车跳过：").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not query:
+            return
+        region = normalize_region(query)
+        if region is None:
+            print("未识别这个地区，请输入国家或地区名称，例如 新加坡。")
+            continue
+        candidates = {
+            name: result for name, result in results.items()
+            if isinstance(result, dict) and (
+                name_matches_region(name, region) or observed_region(result) == region
+            )
+        }
+        print(format_recommendations(recommend_nodes(candidates, region), region, checked_at))
+        return
+
+
+async def main(find_region: str | None = None, top: int = 3, refresh: bool = False) -> int:
     verge_config = load_yaml(APP_ROOT / "clash-verge.yaml")
     api_url = f"http://{verge_config.get('external-controller', '127.0.0.1:9097')}"
     secret = verge_config.get("secret", "")
@@ -858,6 +940,23 @@ async def main() -> int:
     if not candidates:
         raise RuntimeError("当前订阅没有可检测节点")
 
+    fingerprint = None
+    if find_region is not None:
+        refresh = refresh or UNLOCK_ENABLED
+        fingerprint = profile_fingerprint(candidates)
+        candidates = [node for node in candidates if name_matches_region(node["name"], find_region)]
+        if not candidates:
+            print(f"当前订阅没有名称匹配「{REGIONS[find_region][0]}」的节点，未启动检测。")
+            return 2
+        names = [node["name"] for node in candidates]
+        cache_path = EXPORTS_DIR / "node_recommendations.json"
+        cached = None if refresh else load_cached_results(cache_path, fingerprint, names)
+        print(f"地区筛选：{REGIONS[find_region][0]} | 当前订阅候选 {len(candidates)} 个 | 最多推荐 {top} 个不同出口")
+        if cached is not None:
+            print("使用 6 小时内的检测缓存；需要重新核实时加 --refresh。")
+            return show_region_recommendations(cached["results"], find_region, top, cached["checked_at"])
+        print("没有完整且新鲜的检测缓存，正在只检测这些地区候选。")
+
     controller = ClashController(api_url, secret)
     configs = await controller.get_configs()
     proxies_state = await controller.get_proxies()
@@ -868,6 +967,10 @@ async def main() -> int:
     original_mode = configs.get("mode")
     original_global = proxies_state.get("GLOBAL", {}).get("now")
     original_selections = snapshot_selections(proxies_state)
+    if original_mode:
+        # Reloading a saved YAML must preserve the mode actually in use.
+        verge_config["mode"] = original_mode
+        original["mode"] = original_mode
     port = await controller.get_running_port()
     local_proxy = f"http://127.0.0.1:{port}"
     checker = IPChecker(headless=True)
@@ -886,7 +989,10 @@ async def main() -> int:
             parallel_handled = await run_parallel_check(
                 controller, checker, original, verge_config, candidates, labels, failures,
                 results_out=results_by_name,
+                strict_restore=True,
             )
+        except ClashRestoreError:
+            raise
         except Exception as error:
             print(f"并行检测不可用，回退串行: {error}")
 
@@ -919,6 +1025,7 @@ async def main() -> int:
                     enable_multi=True,
                     dns_leak_enabled=False,
                     unlock_enabled=UNLOCK_ENABLED,
+                    document_sources=True,
                 )
                 if UNLOCK_ENABLED:
                     unlock_line = format_unlock_summary(result.get("unlock"))
@@ -942,11 +1049,25 @@ async def main() -> int:
                 ip_addr = result.get("ip") or ""
                 extra = f"  {geo}" if geo else ""
                 print(f"  {ip_addr} {labels[name]}{delay_text}{extra}")
+                print_quality_details(result)
                 results_by_name[name] = {**result, "_delay": delay}
         finally:
             await reapply_selections(controller, original_selections)
             if original_mode:
                 await controller.set_mode(original_mode)
+            await verify_restored_state(controller, original_selections, original_mode)
+
+    if find_region is not None:
+        # Failed attempts stay unknown instead of resurrecting older good
+        # results. Finding nodes does not export/import a new subscription.
+        checked = {node["name"]: results_by_name.get(node["name"], {"source": "failed"}) for node in candidates}
+        try:
+            save_cached_results(EXPORTS_DIR / "node_recommendations.json", fingerprint, checked)
+        except (OSError, ValueError, TypeError):
+            print("提示：本次筛选缓存未能保存，下次将重新检测。")
+        return show_region_recommendations(
+            checked, find_region, top, datetime.now(timezone.utc).isoformat()
+        )
 
     EXPORTS_DIR.mkdir(exist_ok=True)
     tagged = sum(1 for value in labels.values() if value != FAIL_LABEL)
@@ -999,11 +1120,13 @@ async def main() -> int:
             os.startfile(uri)
             print(f"首次使用：已唤起 Clash Verge 导入「{stable_base}」（含流量信息），请在弹窗中确认。")
             print("之后每次一键检测，只需在 Verge 对这张配置点 更新，检测分数就会原地刷新，不再生成新订阅。")
+        prompt_region_recommendations(results_by_name, datetime.now(timezone.utc).isoformat())
         return 0 if tagged else 2
 
     # Fallback: one-shot temp server import (persistent sync unavailable).
     print("固定同步服务启动失败，回退为一次性导入。")
     import_into_clash(output_path, stable_base, _stable_headers(f"{stable_base}.yaml"))
+    prompt_region_recommendations(results_by_name, datetime.now(timezone.utc).isoformat())
     return 0 if tagged else 2
 
 
@@ -1015,8 +1138,11 @@ if __name__ == "__main__":
     parser.add_argument("--no-history", action="store_true", help="不保存本地检测历史")
     parser.add_argument("--trend", nargs="?", const="", help="查看节点关键词的历史趋势")
     parser.add_argument("--clean-exports", action="store_true", help="清理旧导出，保留最新文件")
+    parser.add_argument("--find", nargs="?", const="", help="按地区推荐低风险节点，例如 --find 新加坡；不填地区时交互输入")
+    parser.add_argument("--top", type=int, choices=range(1, 11), default=3, metavar="1-10", help="最多推荐几个不同出口的节点，默认 3")
+    parser.add_argument("--refresh", action="store_true", help="与 --find 一起使用，忽略 6 小时缓存重新检测")
     parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
-    parser.parse_args()
+    args = parser.parse_args()
     if "--serve" in sys.argv:
         serve_latest_forever()
         raise SystemExit(0)
@@ -1028,10 +1154,27 @@ if __name__ == "__main__":
     if "--clean-exports" in sys.argv:
         clean_old_exports()
         raise SystemExit(0)
+    find_region = None
+    if args.find is not None:
+        query = args.find
+        if not query.strip():
+            try:
+                query = input("想找哪个地区的干净节点？例如 新加坡 / 日本 / 美国：").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\n已取消筛选。")
+                raise SystemExit(0)
+        if not query:
+            print("未输入地区，已取消筛选。")
+            raise SystemExit(0)
+        find_region = normalize_region(query)
+        if find_region is None:
+            parser.error("暂不识别这个地区。可输入：" + "、".join(values[0] for values in REGIONS.values()))
+    elif args.refresh:
+        parser.error("--refresh 需要与 --find 地区 一起使用")
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
     try:
-        raise SystemExit(asyncio.run(main()))
+        raise SystemExit(asyncio.run(main(find_region, args.top, args.refresh)))
     except Exception as error:
         print(f"\n错误: {error}")
         raise SystemExit(1)

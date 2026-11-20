@@ -36,7 +36,8 @@ def main(args=None, *, root=ROOT, runner=subprocess.run, builder=None):
             if install.returncode:
                 print("依赖安装失败，请检查网络后重新双击入口；不会开始检测。")
                 return install.returncode
-        if "--unlock" not in args and not any(arg in args for arg in ("--help", "-h")):
+        finding = any(arg == "--find" or arg.startswith("--find=") for arg in args)
+        if "--unlock" not in args and not finding and not any(arg in args for arg in ("--help", "-h")):
             args.insert(0, "--unlock")
         print("NodeScope：直接检测 Clash Verge 当前订阅，无需打开网页。", flush=True)
         result = runner([str(python), str(root / "one_click_check.py"), *args], cwd=root)

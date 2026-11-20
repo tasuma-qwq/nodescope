@@ -73,3 +73,16 @@ def test_named_entry_is_portable_and_forwards_arguments():
     entry = (root / "一键检测当前订阅.cmd").read_text(encoding="utf-8")
     assert '%~dp0start.cmd' in entry and '%*' in entry
     assert "D:" not in entry
+
+
+def test_find_mode_keeps_region_argument_and_skips_automatic_unlock(tmp_path):
+    environment(tmp_path)
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=0)
+
+    assert main(["--find", "新加坡"], root=tmp_path, runner=run) == 0
+    assert calls[-1][-2:] == ["--find", "新加坡"]
+    assert "--unlock" not in calls[-1]

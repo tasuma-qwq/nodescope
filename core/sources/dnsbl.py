@@ -55,7 +55,7 @@ class DNSBLSource:
     def __init__(self, zones: Optional[List[str]] = None):
         self.zones = list(zones) if zones is not None else list(DEFAULT_ZONES)
 
-    def _query_zone(self, reversed_ip: str, zone: str) -> Tuple[Optional[str], Optional[str]]:
+    def _query_zone(self, reversed_ip: str, zone: str) -> Tuple[Optional[str], Optional[str], str]:
         try:
             resolver = dns.resolver.Resolver()
             resolver.timeout = 2.0
@@ -68,7 +68,9 @@ class DNSBLSource:
                     hit = True
                     break
             if not hit:
-                return (None, None)
+                # Blocked resolvers and unexpected positive DNS responses
+                # cannot establish that an address is absent from a list.
+                return (None, None, "unknown")
             reason = None
             try:
                 txts = resolver.resolve(query, "TXT")
@@ -77,13 +79,13 @@ class DNSBLSource:
                 reason = " ".join(parts) if parts else None
             except Exception:
                 reason = None
-            return (zone, reason)
+            return (zone, reason, "hit")
         except dns.resolver.NXDOMAIN:
-            return (None, None)
+            return (None, None, "clear")
         except dns.exception.Timeout:
-            return (None, None)
+            return (None, None, "unknown")
         except Exception:
-            return (None, None)
+            return (None, None, "unknown")
 
     async def check(self, ip: str) -> Optional[Dict]:
         try:
@@ -102,16 +104,28 @@ class DNSBLSource:
 
             hits: List[str] = []
             reasons: Dict[str, Optional[str]] = {}
-            for res in results:
+            checked, unknown = [], []
+            for queried_zone, res in zip(self.zones, results):
                 if isinstance(res, Exception) or not res:
+                    unknown.append(queried_zone)
                     continue
                 try:
-                    zone, reason = res
+                    zone, reason, state = res
                 except (TypeError, ValueError):
+                    unknown.append(queried_zone)
                     continue
+                if state in {"clear", "hit"}:
+                    checked.append(queried_zone)
+                else:
+                    unknown.append(queried_zone)
                 if zone:
                     hits.append(zone)
                     reasons[zone] = reason
-            return {"hits": hits, "reasons": reasons}
+            checked = list(dict.fromkeys(checked))
+            return {
+                "hits": hits, "reasons": reasons,
+                "status": "hit" if hits else "clear" if len(checked) >= 2 else "unknown",
+                "checked_zones": checked, "unknown_zones": list(dict.fromkeys(unknown)),
+            }
         except Exception:
             return {"hits": [], "reasons": {}}
