@@ -79,3 +79,10 @@ parallel_check: true
 unlock_enabled: false
 ipv6_enabled: false
 
+# 订阅链接隔离检测所用 mihomo / verge-mihomo 可执行文件路径（留空则自动发现）
+mihomo_path: ""
+
+# Claude 严选专栏本地自定义屏蔽网段（可选，仅保存在本地未追踪配置中）
+claude_blocked_cidrs: []
+
+

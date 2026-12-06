@@ -1,0 +1,169 @@
+name: Build Windows Portable Exe
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run Python test suite and publication checks
+        run: |
+          pytest -q
+          python scripts/check_release.py
+
+      - name: Run frontend Node regression tests
+        shell: pwsh
+        run: |
+          node tests/test_screening_ui.cjs
+          node tests/test_current_subscription_ui.cjs
+
+  windows-portable:
+    needs: verify
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install runtime and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Fetch official Mihomo Windows x64 core
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "NodeScope-Build" } `
+            -Uri "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
+          $asset = $release.assets | Where-Object { $_.name -match "^mihomo-windows-amd64-compatible-v.*\.zip$" -and $_.name -notmatch "-go[0-9]+" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $release.assets | Where-Object { ($_.name -match "^mihomo-windows-amd64-v1-.*\.zip$|^mihomo-windows-amd64-v[0-9].*\.zip$") -and $_.name -notmatch "-go[0-9]+" } | Select-Object -First 1
+          }
+          if (-not $asset) { throw "Could not find mihomo-windows-amd64 zip asset in latest release" }
+          New-Item -ItemType Directory -Path build/mihomo -Force | Out-Null
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile build/mihomo/mihomo.zip
+          $zipSha256 = (Get-FileHash -LiteralPath build/mihomo/mihomo.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Expand-Archive -Path build/mihomo/mihomo.zip -DestinationPath build/mihomo -Force
+          $exe = Get-ChildItem -Path build/mihomo -Filter "*.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "No exe inside mihomo archive" }
+          Copy-Item -LiteralPath $exe.FullName -Destination build/mihomo.exe -Force
+          $exeSha256 = (Get-FileHash -LiteralPath build/mihomo.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $meta = [ordered]@{
+            tag_name        = [string]$release.tag_name
+            asset_name      = [string]$asset.name
+            asset_sha256    = $zipSha256
+            mihomo_sha256   = $exeSha256
+            source_tree_url = "https://github.com/MetaCubeX/mihomo/tree/$($release.tag_name)"
+          }
+          $meta | ConvertTo-Json | Set-Content -LiteralPath build/mihomo_meta.json -Encoding utf8
+
+      - name: Package standalone NodeScope.exe
+        shell: pwsh
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          pyinstaller --noconfirm --clean --onedir --name NodeScope `
+            --add-data "templates;templates" `
+            --add-data "static;static" `
+            --collect-all curl_cffi `
+            --hidden-import=_cffi_backend `
+            --collect-data certifi `
+            --collect-data tzdata `
+            --collect-submodules uvicorn `
+            --collect-submodules dns.rdtypes `
+            --collect-submodules ruamel.yaml `
+            portable_entry.py
+          Copy-Item -LiteralPath build/mihomo.exe -Destination dist/NodeScope/mihomo.exe -Force
+          Copy-Item -LiteralPath LICENSE -Destination dist/NodeScope/LICENSE -Force
+          Copy-Item -LiteralPath THIRD_PARTY_NOTICES.md -Destination dist/NodeScope/THIRD_PARTY_NOTICES.md -Force
+          Copy-Item -LiteralPath README.md -Destination dist/NodeScope/README.md -Force
+          Copy-Item -Path LICENSES -Destination dist/NodeScope/LICENSES -Recurse -Force
+          $meta = Get-Content -LiteralPath build/mihomo_meta.json -Raw -Encoding utf8 | ConvertFrom-Json
+          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $manifestLines = @(
+            "NodeScope Standalone Windows x64 Build Manifest",
+            "===============================================",
+            "nodescope_commit: $env:COMMIT_SHA",
+            "built_at_utc: $builtAt",
+            "nodescope_license: AGPL-3.0 (see LICENSE and THIRD_PARTY_NOTICES.md)",
+            "",
+            "Bundled Third-Party Core: MetaCubeX/mihomo",
+            "mihomo_license: GPL-3.0 (see LICENSES/GPL-3.0.txt)",
+            "mihomo_tag: $($meta.tag_name)",
+            "mihomo_asset: $($meta.asset_name)",
+            "mihomo_asset_sha256: $($meta.asset_sha256)",
+            "mihomo_exe_sha256: $($meta.mihomo_sha256)",
+            "mihomo_corresponding_source: https://github.com/MetaCubeX/mihomo/tree/$($meta.tag_name)"
+          )
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Resolve-Path "dist/NodeScope") "BUILD_MANIFEST.txt"),
+            (($manifestLines -join "`r`n") + "`r`n"),
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+      - name: Smoke-test packaged NodeScope.exe
+        shell: pwsh
+        run: |
+          .\dist\NodeScope\NodeScope.exe --self-test --require-mihomo
+          if ($LASTEXITCODE -ne 0) { throw "NodeScope.exe --self-test --require-mihomo failed with code $LASTEXITCODE" }
+
+      - name: Create NodeScope-Windows-x64.zip
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Compress-Archive -Path dist/NodeScope -DestinationPath NodeScope-Windows-x64.zip -Force
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NodeScope-Windows-x64
+          path: NodeScope-Windows-x64.zip
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = $env:TAG_NAME
+          if ([string]::IsNullOrWhiteSpace($tag)) { throw "TAG_NAME is empty" }
+          gh release view "$tag" >$null 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$tag" NodeScope-Windows-x64.zip --clobber
+          } else {
+            gh release create "$tag" NodeScope-Windows-x64.zip `
+              --title "NodeScope $tag" `
+              --generate-notes
+          }

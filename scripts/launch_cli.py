@@ -9,11 +9,22 @@ import venv
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def cli_python(root: Path) -> Path:
     return root / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 
 
 def main(args=None, *, root=ROOT, runner=subprocess.run, builder=None):
+    _configure_stdio()
     args = list(sys.argv[1:] if args is None else args)
     if sys.version_info < (3, 10):
         print("需要 Python 3.10 或更新版本，请安装后重新双击入口。")
@@ -36,6 +47,14 @@ def main(args=None, *, root=ROOT, runner=subprocess.run, builder=None):
             if install.returncode:
                 print("依赖安装失败，请检查网络后重新双击入口；不会开始检测。")
                 return install.returncode
+        ai_flags = ("--ai", "--url", "--ip", "--claude", "--sub-file", "--current")
+        is_ai_mode = any(
+            arg in ai_flags or any(arg.startswith(flag + "=") for flag in ("--url", "--sub-file", "--ip"))
+            for arg in args
+        )
+        if is_ai_mode:
+            result = runner([str(python), str(root / "scripts" / "ai_check.py"), *args], cwd=root)
+            return result.returncode
         finding = any(arg == "--find" or arg.startswith("--find=") for arg in args)
         if "--unlock" not in args and not finding and not any(arg in args for arg in ("--help", "-h")):
             args.insert(0, "--unlock")

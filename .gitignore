@@ -26,6 +26,7 @@ history/
 !.env.example
 *.log
 .pytest_cache/
+pytest-of-*/
 .coverage
 htmlcov/
 build/

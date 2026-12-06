@@ -24,6 +24,8 @@ jobs:
       - run: python -m pip check
       - run: python -m pytest -q
       - run: python scripts/check_release.py
+      - run: python scripts/launch_ui.py --check
+      - run: python portable_entry.py --self-test
   windows-first-run:
     runs-on: windows-latest
     env:
@@ -40,4 +42,9 @@ jobs:
         run: call start.cmd --help <nul
       - name: CLI works without optional Web dependencies
         shell: pwsh
-        run: .\.venv\Scripts\python.exe -c "import importlib.util; import one_click_check; from core.local_http import LocalSubscriptionHandler; assert importlib.util.find_spec('fastapi') is None; assert importlib.util.find_spec('starlette') is None"
+        run: .\.venv\Scripts\python.exe -c "import importlib.util; import one_click_check; import scripts.ai_check; from core.local_http import LocalSubscriptionHandler; assert importlib.util.find_spec('fastapi') is None; assert importlib.util.find_spec('starlette') is None; assert importlib.util.find_spec('playwright') is None"
+      - name: Frontend Node regression tests
+        shell: pwsh
+        run: |
+          node tests/test_screening_ui.cjs
+          node tests/test_current_subscription_ui.cjs

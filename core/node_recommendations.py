@@ -47,6 +47,7 @@ REGIONS = {
 # Enough evidence to rerun the same ranking; no server/password/proxy_config.
 CACHE_FIELDS = frozenset({
     "quality_sources", "quality_risk", "quality_type",
+    "daily_grade", "claude_audit",
     "ip", "source", "pure_score", "geo", "ip_type", "ip_attr",
     "ip_src", "native", "multi_native", "multi_sources", "multi_errors",
     "dnsbl_blacklisted", "dnsbl_hits", "ipqs_veto", "is_tor",
@@ -222,7 +223,10 @@ def load_cached_results(path: Path, fingerprint: str, names: list[str], *, now=N
         selected = {}
         for name in names:
             entry = entries[name]
-            checked = datetime.fromisoformat(entry["checked_at"])
+            raw_checked_at = str(entry["checked_at"])
+            if raw_checked_at.endswith(("Z", "z")):
+                raw_checked_at = raw_checked_at[:-1] + "+00:00"
+            checked = datetime.fromisoformat(raw_checked_at)
             if checked.tzinfo is None:
                 return None
             age = (current - checked).total_seconds()

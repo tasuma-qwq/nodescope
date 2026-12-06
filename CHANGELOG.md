@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 第一性原理精简重构：剥离默认安装中 50MB 的未用 `playwright` 强依赖并退役旧入口 `clash_automator.py`；抽取统一批量检测引擎 `core/batch_runner.py` 与打包路径层 `core/paths.py`。
+- 新增双标准分栏：**「🟢 日常可用测试」**默认采用宽松实用分级（机房/广播/共享属机场常态，仅不可达、DNSBL 黑名单、Tor 或污染度 `> 85%` 标红），**「🟣 Claude 严选专栏」**独立执行 9 项防封红线（`ipinfo.io`、同 `/24` 与相邻 `/24` 邻居连坐抽检、`ipapi.is`、RDAP 遗留段核验、跨库时区分裂计算、5 大公开源阈值、支持地区拦截与五站直达链接），同时提供免代理单 IP 快速初筛框。
+- 新增**输入订阅链接自动检测**（`POST /api/start-url`、`core/sub_fetcher.py`、`core/ephemeral_mihomo.py`）：支持 Clash YAML 与 Base64 / 常见代理分享链接，内置 SSRF 防护与 URL Token 脱敏，默认通过隔离态无 TUN Mihomo 并发测速，不中断本机正在使用的代理。
+- 新增源码一键面板启动器 **`启动可视化面板.cmd`**（`start-ui.cmd` / `scripts/launch_ui.py`，支持清华镜像自动降级与独立桌面窗口）以及 **GitHub Actions 免装独立包流水线**（`.github/workflows/release.yml` + `portable_entry.py`，自动打包 Python 运行时与官方 `mihomo.exe` 生成 `NodeScope-Windows-x64.zip`）。
+- 新增 **AI 专属非交互式工作流**：`AGENTS.md`、`CLAUDE.md`、`scripts/ai_check.py` 与脱敏版 `scripts/claude_ip_preflight.ps1`，`start.cmd` 在自动化参数下自动跳过末尾 `pause` 阻塞。
+
 - Net.Coffee 按用户指定改用“IP 评分”页与 `/api/ip/lookup/<IP>`，展示信任分、住宅／机房及 ASN 类型，来源链接直达对应 IP；旧 Claude 页结果保留为历史记录。
 
 - Web 改为渐进式披露：关键节点列表优先，逐节点五源详情按需查看，完整技术表、历史与手动配置收起。

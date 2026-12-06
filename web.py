@@ -55,15 +55,20 @@ async def unexpected_error(request, error):
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
-# Mount supporting static files
-static_dir = os.path.join(os.path.dirname(__file__), "static")
+from core.paths import bundle_root, runtime_root
+
+# Mount supporting static files (compatible with PyInstaller frozen bundle)
+static_dir = str(bundle_root() / "static")
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
-# Ensure exports directory
-exports_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "exports")
-os.makedirs(exports_dir, exist_ok=True)
-app.mount("/exports", StaticFiles(directory=exports_dir), name="exports")
+# Ensure writable exports directory next to runtime root
+exports_dir = str(runtime_root() / "exports")
+try:
+    os.makedirs(exports_dir, exist_ok=True)
+except OSError:
+    pass
+app.mount("/exports", StaticFiles(directory=exports_dir, check_dir=False), name="exports")
 
 # Include Routers
 app.include_router(views_router)

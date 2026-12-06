@@ -1,5 +1,4 @@
 from .base import BaseCheckSource
-from playwright.async_api import async_playwright
 import re
 import asyncio
 from typing import Dict, Optional
@@ -12,6 +11,12 @@ class BrowserSource(BaseCheckSource):
 
     async def start(self):
         if not self.playwright:
+            try:
+                from playwright.async_api import async_playwright
+            except ImportError as exc:
+                raise RuntimeError(
+                    "非极速浏览器模式需要额外安装 Playwright：pip install playwright && playwright install chromium"
+                ) from exc
             self.playwright = await async_playwright().start()
             self.browser = await self.playwright.chromium.launch(
                 headless=self.headless,

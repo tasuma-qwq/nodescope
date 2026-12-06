@@ -1,17 +1,27 @@
 import yaml
 import os
 import sys
+from pathlib import Path
 
 def load_config(config_path="config.yaml"):
     """
     Load configuration from yaml file.
     If not found, returns None or specific default/error logic.
     """
-    if not os.path.exists(config_path):
+    target = config_path
+    if not os.path.isabs(target) and not os.path.exists(target):
+        try:
+            from core.paths import runtime_root
+            alt = runtime_root() / target
+            if alt.exists():
+                target = str(alt)
+        except Exception:
+            pass
+    if not os.path.exists(target):
         return None
     
     try:
-        with open(config_path, 'r', encoding='utf-8') as f:
+        with open(target, 'r', encoding='utf-8') as f:
             return yaml.safe_load(f)
     except Exception as e:
         print(f"Error loading config file: {e}")

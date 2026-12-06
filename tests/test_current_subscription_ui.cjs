@@ -125,3 +125,22 @@ test('malformed success response also stays a visible error instead of fake prog
     assert.equal(app.isStarting, false);
     assert.equal(app.connected, 0);
 });
+
+test('startCurrentCheck and startCheck sync viewTab to claude when test_mode is claude', async () => {
+    const app = model(async url => {
+        if (url === '/api/validate') return response(200, { valid: true });
+        if (url === '/api/start-current' || url === '/api/start') return response(200, { task_id: 'c1', total: 1 });
+        return response(200, { nodes: [{ id: 0, status: 'pending' }], is_running: true });
+    });
+    app.config.test_mode = 'claude';
+    app.viewTab = 'daily';
+    await app.startCurrentCheck();
+    assert.equal(app.viewTab, 'claude');
+    assert.deepEqual(Array.from(app.selected), []);
+
+    app.isRunning = false;
+    app.viewTab = 'daily';
+    app.yamlContent = 'proxies: [{name: Demo}]';
+    await app.startCheck();
+    assert.equal(app.viewTab, 'claude');
+});

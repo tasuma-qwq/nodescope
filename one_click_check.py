@@ -7,6 +7,7 @@ GLOBAL selection before writing an independent checked YAML export.
 Node names keep the original subscription set. Suffixes are text-only data
 (e.g. 【8% 住宅|原生 综合4】), not color emoji.
 """
+from __future__ import annotations
 
 import asyncio
 import copy
@@ -237,6 +238,10 @@ def import_into_clash(output_path: Path, profile_name: str, headers: Dict[str, s
                 server.shutdown()
             except Exception:
                 pass
+            try:
+                server.server_close()
+            except Exception:
+                pass
 
 
 def _stable_headers(display_name: str) -> Dict[str, str]:
@@ -377,6 +382,7 @@ def _spawn_latest_server() -> Optional[subprocess.Popen]:
 
 def ensure_latest_server() -> bool:
     """Have the stable sync endpoint running (replace stale spawns if needed)."""
+    global _LATEST_SERVER_PROC
     if _server_alive():
         return True
     if _port_occupied():
@@ -389,7 +395,20 @@ def ensure_latest_server() -> bool:
     while time.time() < deadline:
         if _server_alive():
             return True
+        if proc.poll() is not None:
+            break
         time.sleep(0.2)
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+    except Exception:
+        pass
+    if _LATEST_SERVER_PROC is proc:
+        _LATEST_SERVER_PROC = None
     return False
 
 

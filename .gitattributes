@@ -1,5 +1,6 @@
 * text=auto eol=lf
 *.cmd text eol=crlf
+*.ps1 text eol=crlf
 *.jpg -text
 *.png -text
 LICENSES/GPL-3.0.txt -text

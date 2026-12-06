@@ -1,588 +1,517 @@
 <!DOCTYPE html>
 <html lang="zh" data-theme="dark">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NodeScope · 节点透镜</title>
-    <link rel="stylesheet" href="/static/vendor/pico/pico.min.css">
+    <title>NodeScope</title>
     <link rel="stylesheet" href="/static/css/style.css">
-    <!-- CodeMirror for YAML syntax highlighting -->
     <link rel="stylesheet" href="/static/vendor/codemirror/codemirror.min.css">
-    <link rel="stylesheet"
-        href="/static/vendor/codemirror/material-darker.min.css">
+    <link rel="stylesheet" href="/static/vendor/codemirror/material-darker.min.css">
     <script src="/static/vendor/codemirror/codemirror.min.js"></script>
     <script src="/static/vendor/codemirror/yaml.min.js"></script>
     <script defer src="/static/vendor/alpine/cdn.min.js"></script>
 </head>
 
-<body>
-    <main class="container" x-data="app()" x-init="init()">
-        <!-- Header -->
-        <header style="padding-bottom: 0; margin-bottom: 1rem;">
-            {% if demo_notice %}<p role="status">演示模式：全部为模拟数据，不连接 Clash，不代表真实检测结果。</p>{% endif %}
-            <h1>
-                <span>NodeScope</span> 节点透镜
-            </h1>
-            <p style="font-size: 0.85rem; margin-bottom: 0.5rem; opacity: 0.7;">
-                检测当前订阅 → 对比节点风险 → 导出。配置和历史保存在本机，检测会访问外部服务。
-            </p>
-        </header>
-
-        <section class="results-section" aria-label="当前订阅检测">
-            <div class="results-header">
-                <div>
-                    <h3>当前 Clash Verge 订阅</h3>
-                    <p x-text="currentSubscriptionMessage" role="status"></p>
-                </div>
-                <div class="results-actions">
-                    <button type="button" @click="startCurrentCheck"
-                        :disabled="isRunning || isStarting || isRechecking" :aria-busy="isStarting || isRunning">
-                        <span x-show="!isStarting && !isRunning">检测当前订阅</span>
-                        <span x-show="isStarting">正在准备…</span>
-                        <span x-show="isRunning">检测中…</span>
-                    </button>
-                    <button type="button" class="secondary" @click="stopCheck" x-show="isRunning">停止检测</button>
-                </div>
+<body x-data="app()" x-init="init()" @keydown.escape.window="detailNodeId = null">
+    <header class="topbar">
+        <div class="topbar-inner">
+            <div class="topbar-brand">
+                <span class="wordmark">NodeScope</span>
+                {% if demo_notice %}<span class="status-pill pill-muted" role="status">演示</span>{% endif %}
             </div>
-            <small>自动读取本机配置。检测期间会临时调整代理，完成后恢复原配置与节点选择。</small>
-            <p x-show="error" x-text="error" class="error-text" role="alert"></p>
-        </section>
-
-        <details @toggle="refreshManualEditor($event)">
-            <summary>手动粘贴订阅 / 检测设置</summary>
-        <!-- Input Section (6:4 ratio) -->
-        <div class="grid input-grid">
-            <!-- YAML Input (60%) -->
-            <div class="yaml-column">
-                <label>粘贴 YAML 订阅内容</label>
-                <div id="yaml-editor" class="yaml-editor"></div>
+            <div class="lens-switch" role="tablist" aria-label="检测视图">
+                <button type="button" id="lens-daily" data-action="lens-daily" role="tab" :aria-selected="viewTab === 'daily'" :class="{'is-active': viewTab === 'daily'}" @click="setTestMode('daily')">日常</button>
+                <button type="button" id="lens-claude" data-action="lens-claude" role="tab" aria-label="Claude 严选专栏" :aria-selected="viewTab === 'claude'" :class="{'is-active': viewTab === 'claude'}" @click="setTestMode('claude')">Claude</button>
             </div>
-
-            <!-- Config Panel -->
-            <div>
-
-                <div class="config-panel">
-                    <!-- 核心配置 -->
-                    <fieldset>
-                        <legend>核心配置</legend>
-                        <label style="margin-bottom: 0.5rem;">
-                            <input type="checkbox" x-model="config.fast_mode">
-                            极速模式 (使用API接口，无Bot占比)
-                        </label>
-
-                        <!-- Fast Mode Sub-options -->
-                        <div x-show="config.fast_mode" x-transition
-                            style="margin-bottom: 1.5rem; padding-left: 1.5rem; border-left: 2px solid rgba(255,255,255,0.1);">
-                            <label style="margin-bottom: 0.5rem; font-size: 0.9em;">
-                                优先数据源
-                                <select x-model="config.source" style="margin-top: 0.2rem; padding: 0.4rem;">
-                                    <option value="ping0">Ping0 (有共享人数，不稳定建议勾选降级)</option>
-                                    <option value="ippure">IPPure (无共享人数，稳定)</option>
-                                </select>
-                            </label>
-                            <label style="font-size: 0.9em;">
-                                <input type="checkbox" x-model="config.fallback">
-                                数据源降级 (优选失败时尝试备用)
-                            </label>
-                        </div>
-                        <label>
-                            Clash API 地址 （Clash-设置-外部控制查看）
-                            <input type="text" x-model="config.clash_api_url" placeholder="http://127.0.0.1:9097">
-                        </label>
-                        <label>
-                            Clash API 密钥（同上查看）
-                            <input type="text" x-model="config.clash_api_secret" placeholder="留空表示无密码">
-                        </label>
-                    </fieldset>
-
-                    <!-- 可选配置 (默认折叠) -->
-                    <details class="config-details" style="margin-top: -0.5rem;">
-                        <summary>可选配置</summary>
-
-                        <label>
-                            输出文件后缀
-                            <input type="text" x-model="config.output_suffix" placeholder="_checked">
-                        </label>
-                        <label>
-                            代理组名称 (用于切换节点)
-                            <input type="text" x-model="config.selector_name" placeholder="GLOBAL">
-                        </label>
-                        <!-- 仅非极速模式显示 -->
-                        <label x-show="!config.fast_mode" x-transition>
-                            <input type="checkbox" x-model="config.headless">
-                            隐藏浏览器窗口
-                        </label>
-
-                        <label
-                            style="margin-top: 1rem; padding-top: 1rem; border-top: 1px dashed rgba(255,255,255,0.1);">
-                            跳过关键词 (逗号分隔)
-                            <small
-                                style="display: block; color: var(--text-muted); margin-bottom: 0.5rem;">包含以下词的节点将被跳过</small>
-                            <input type="text" x-model="config.skip_keywords_str"
-                                placeholder="剩余,重置,到期,有效期,官网,网址,更新,公告,建议">
-                        </label>
-
-                        <label
-                            style="margin-top: 1rem; padding-top: 1rem; border-top: 1px dashed rgba(255,255,255,0.1);">
-                            <input type="checkbox" x-model="config.enable_multi_source">
-                            多源交叉验证（ip-api 常驻；深度源需 Key）
-                        </label>
-                        <label>
-                            AbuseIPDB Key
-                            <input type="password" x-model="config.abuseipdb_key" placeholder="留空则跳过">
-                        </label>
-                        <label>
-                            IP2Location Key
-                            <input type="password" x-model="config.ip2location_key" placeholder="留空则跳过">
-                        </label>
-                        <label>
-                            IPQS Key
-                            <input type="password" x-model="config.ipqs_key" placeholder="留空则跳过">
-                        </label>
-                        <label>
-                            <input type="checkbox" x-model="config.dnsbl_enabled">
-                            DNSBL 黑名单一票否决
-                        </label>
-                        <label>
-                            DNSBL 库（逗号分隔）
-                            <input type="text" x-model="config.dnsbl_zones_str"
-                                placeholder="zen.spamhaus.org,bl.spamcop.net,dnsbl.sorbs.net,dnsbl.dronebl.org,b.barracudacentral.org,bl.blocklist.de,tor.dnsbl.sectoor.de">
-                        </label>
-                        <label>
-                            <input type="checkbox" x-model="config.dns_leak_enabled">
-                            DNS 泄漏检测（仅供参考）
-                        </label>
-                        <label>
-                            <input type="checkbox" x-model="config.unlock_enabled">
-                            AI/流媒体解锁（GPT/Gemini/Claude/Netflix，仅供参考不计分，较慢）
-                        </label>
-                        <label>
-                            <input type="checkbox" x-model="config.ipv6_enabled">
-                            IPv6 出口探测（仅供参考不计分）
-                        </label>
-                    </details>
-
-
-
-
-                    <div class="button-group">
-                        <button @click="startCheck" :disabled="isRunning || isStarting || isRechecking || !yamlContent.trim()" :aria-busy="isRunning || isStarting">
-                            <span x-show="!isRunning">🚀 开始检测</span>
-                            <span x-show="isRunning">检测中...</span>
-                        </button>
-                        <button @click="stopCheck" x-show="isRunning" class="secondary">
-                            ⏹ 停止
-                        </button>
-                    </div>
-                    <div class="webrtc-panel"
-                        style="margin-top: 1rem; padding-top: 1rem; border-top: 1px dashed rgba(255,255,255,0.1);">
-                        <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-                            <strong style="font-size: 0.9rem;">浏览器泄漏检测</strong>
-                            <button type="button" class="small outline" @click="runWebrtcCheck"
-                                :disabled="webrtcRunning" :aria-busy="webrtcRunning">
-                                WebRTC 泄漏检测
-                            </button>
-                        </div>
-                        <small style="display: block; color: var(--text-muted); margin-top: 0.3rem;">
-                            检测浏览器是否绕过代理暴露真实 IP。请先完成节点检测。
-                        </small>
-                        <div id="webrtc-result"
-                            style="margin-top: 0.5rem; font-size: 0.85rem; white-space: pre-wrap;"
-                            x-text="webrtcMessage"></div>
-                        <small x-show="webrtcError" class="error-text" x-text="webrtcError"
-                            style="display: block; margin-top: 0.5rem;"></small>
-                    </div>
-                </div>
+            <div class="topbar-actions">
+                <button type="button" id="btn-history" data-action="open-history" class="btn-ghost" @click="openHistoryModal()">历史</button>
+                <button type="button" id="btn-settings" data-action="open-settings" class="btn-ghost" @click="openSettingsModal()">设置</button>
             </div>
         </div>
-        </details>
+    </header>
 
-        <!-- Results Table -->
-        <section x-show="nodes.length > 0" class="results-section">
-            <div class="results-header">
-                <h3>节点列表 <span class="result-count" x-text="filteredNodes().length + ' / ' + nodes.length"></span></h3>
+    <main class="shell">
+        <section class="command-stage">
+            <div class="stage-head">
+                <h1 class="stage-title">IP 纯净度与订阅节点筛查</h1>
+                <p class="lens-hint" role="status"><i class="dot" :class="viewTab === 'claude' ? 'dot-warn' : 'dot-pass'" aria-hidden="true"></i><span x-text="lensRuleHint()"></span></p>
+            </div>
+            <div class="omnibox-row">
+                <div class="omnibox">
+                    <input id="subscription-url-input" data-action="omnibox" :type="(showSubscriptionUrl || isBareIpv4(subscriptionUrl)) ? 'text' : 'password'" :class="{'is-mono': showSubscriptionUrl || isBareIpv4(subscriptionUrl)}" x-model="subscriptionUrl" @input="error = ''; claudeIpError = ''; myIpError = ''" @keyup.enter="submitOmnibox()" placeholder="粘贴订阅链接或公网 IPv4" aria-label="粘贴订阅链接或公网 IPv4" autocomplete="off" spellcheck="false">
+                    <button type="button" class="btn-inline-ghost" x-show="subscriptionUrl.trim() && !isBareIpv4(subscriptionUrl)" @click="showSubscriptionUrl = !showSubscriptionUrl" x-text="showSubscriptionUrl ? '隐藏' : '显示'"></button>
+                    <button type="button" id="btn-omnibox-submit" data-action="omnibox-submit" class="btn-primary" @click="submitOmnibox()" :disabled="!subscriptionUrl.trim() || (isBareIpv4(subscriptionUrl) ? claudeIpChecking : isBusy())" :aria-busy="claudeIpChecking || isStarting || isRunning || isStopping" x-text="omniboxButtonLabel()"></button>
+                </div>
+                <button type="button" id="btn-check-my-ip-top" data-action="check-my-ip" class="btn-secondary omnibox-action" @click="checkMyIp()" :disabled="myIpChecking" :aria-busy="myIpChecking" x-text="myIpChecking ? '检测中…' : '测当前 IP'"></button>
+                <button type="button" id="btn-scan-current" data-action="scan-current" class="btn-secondary omnibox-action" @click="startCurrentCheck" :disabled="isBusy()" :aria-busy="usingCurrentSubscription && (isStarting || isRunning || isStopping)"><span>本机订阅</span><span class="count-badge tabular" x-show="currentSubscriptionCount > 0" x-text="currentSubscriptionCount"></span></button>
+            </div>
+            <p class="inline-alert" role="alert" x-show="error || claudeIpError || myIpError" x-text="error || claudeIpError || myIpError"></p>
 
-                <!-- Compact Progress -->
-                <div x-show="showProgress"
-                    style="flex: 1; margin: 0 1.5rem; display: flex; flex-direction: column; justify-content: center; min-width: 200px;">
-                    <progress :value="progress" :max="total"
-                        style="width: 100%; height: 6px; margin-bottom: 2px;"></progress>
-                    <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: #888;">
-                        <span x-text="currentNode"
-                            style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px;"></span>
-                        <span x-text="`${progress}/${total}`"></span>
+            <section class="ip-skeleton-board" x-show="showIpSkeleton()" aria-busy="true" aria-label="正在检测当前出口 IP 纯净度">
+                <div class="skeleton-hero">
+                    <div class="radial-gauge radial-scanning">
+                        <svg viewBox="0 0 120 120" width="132" height="132" aria-hidden="true"><circle class="arc-track" cx="60" cy="60" r="46" transform="rotate(150 60 60)" stroke-dasharray="192.7 289.0"></circle><circle class="arc-sweep" cx="60" cy="60" r="46" transform="rotate(150 60 60)" stroke-dasharray="58 289.0"></circle></svg>
+                        <div class="radial-center"><span class="radial-pct">SCAN</span><span class="radial-lvl">采样中</span></div>
+                    </div>
+                    <div class="spectrum-bar is-dim"><i class="sp-1"></i><i class="sp-2"></i><i class="sp-3"></i><i class="sp-4"></i><i class="sp-5"></i></div>
+                </div>
+                <div class="skeleton-body">
+                    <div class="skeleton-title-row"><span class="pulse-dot"></span><strong x-text="claudeIpChecking ? '正在交叉核验候选公网 IP 纯净度…' : '正在检测当前出口 IP 纯净度…'"></strong></div>
+                    <div class="shimmer-line w-60"></div>
+                    <div class="skeleton-bars"><div class="shimmer-line w-85"></div><div class="shimmer-line w-72"></div><div class="shimmer-line w-90"></div></div>
+                </div>
+            </section>
+
+            <div class="idle-strip" x-show="!showIpSkeleton() && !ipCheckCard() && nodes.length === 0 && !showProgress">
+                <span class="muted-note">当前未展示出口快照，可立即探查本机网络出口或粘贴订阅批量筛查。</span>
+                <button type="button" class="btn-secondary btn-xs" @click="checkMyIp()">立即检测当前出口 IP</button>
+            </div>
+
+            <template x-if="ipCheckCard()">
+                <article class="ip-dashboard" aria-label="单 IP 纯净度可视化面板">
+                    <div class="ip-snapshot-strip" x-show="nodes.length > 0 && ipCardCollapsed" @click="toggleIpCardCollapse()" role="button" tabindex="0" @keydown.enter.prevent="toggleIpCardCollapse()">
+                        <span class="status-pill pill-muted">本机当前出口快照</span>
+                        <strong class="mono snap-ip" x-text="ipCheckCard()?.ip"></strong>
+                        <span class="snap-geo" x-show="ipCheckCard()?.geoText" x-text="ipCheckCard()?.geoText"></span>
+                        <div class="inline-meter snap-meter">
+                            <span class="meter-track"><i class="meter-fill has-val" :class="ipCheckCard()?.ringTone === 'gauge-coral' ? 'bar-coral' : (ipCheckCard()?.ringTone === 'gauge-amber' ? 'bar-amber' : 'bar-emerald')" :style="'width:' + purityPercentNum(ipCheckCard()) + '%'"></i></span>
+                            <span class="tabular snap-score" x-text="ipCheckCard()?.scoreText + ' ' + (ipCheckCard()?.levelText || '')"></span>
+                        </div>
+                        <span class="status-pill" :class="ipCheckCard()?.dailyPillClass" x-text="ipCheckCard()?.dailyBadgeText"></span>
+                        <span class="status-pill" :class="ipCheckCard()?.claudePillClass" x-text="ipCheckCard()?.claudeBadgeText"></span>
+                        <div class="snap-actions" @click.stop>
+                            <button type="button" class="btn-ghost btn-xs" @click="toggleIpCardCollapse()">展开</button>
+                            <button type="button" class="btn-ghost btn-xs" @click="recheckIpCard()" :disabled="ipCheckCard()?.rechecking">重测</button>
+                            <button type="button" class="btn-icon" aria-label="关闭" @click="closeIpCheckCard()">✕</button>
+                        </div>
+                    </div>
+
+                    <div class="ip-visual-body" x-show="!(nodes.length > 0 && ipCardCollapsed)">
+                        <div class="ip-viz-top">
+                            <div class="ip-radial-col">
+                                <div class="radial-gauge" :class="ipCheckCard()?.ringTone">
+                                    <svg viewBox="0 0 120 120" width="132" height="132" aria-hidden="true">
+                                        <circle class="arc-track" cx="60" cy="60" r="46" transform="rotate(150 60 60)" :stroke-dasharray="ipCheckCard()?.trackDasharray"></circle>
+                                        <circle class="arc-fill" cx="60" cy="60" r="46" transform="rotate(150 60 60)" :stroke-dasharray="ipCheckCard()?.arcDasharray"></circle>
+                                    </svg>
+                                    <div class="radial-center">
+                                        <span class="radial-pct tabular" x-text="ipCheckCard()?.scoreText"></span>
+                                        <span class="radial-lvl" x-text="ipCheckCard()?.levelText"></span>
+                                    </div>
+                                </div>
+                                <div class="spectrum-wrap">
+                                    <div class="spectrum-bar">
+                                        <i class="sp-1"></i><i class="sp-2"></i><i class="sp-3"></i><i class="sp-4"></i><i class="sp-5"></i>
+                                        <span class="spectrum-cursor" x-show="ipCheckCard()?.hasScore" :style="'left:' + purityPercentNum(ipCheckCard()) + '%'"></span>
+                                    </div>
+                                    <div class="spectrum-scale tabular"><span>极净 0-15</span><span>纯净 15-35</span><span>一般 35-65</span><span>偏高 65-85</span><span>高危 85+</span></div>
+                                </div>
+                            </div>
+
+                            <div class="ip-identity-col">
+                                <div class="ip-head-row">
+                                    <div class="ip-title-group">
+                                        <strong class="mono ip-hero-num" x-text="ipCheckCard()?.ip"></strong>
+                                        <span class="status-pill pill-muted" x-text="ipCheckCard()?.modeTag"></span>
+                                    </div>
+                                    <div class="ip-head-actions">
+                                        <button type="button" class="btn-ghost btn-xs" x-show="nodes.length > 0" @click="toggleIpCardCollapse()">收起快照</button>
+                                        <button type="button" class="btn-ghost btn-xs" @click="recheckIpCard()" :disabled="ipCheckCard()?.rechecking" x-text="ipCheckCard()?.rechecking ? '检测中…' : '重新检测'"></button>
+                                        <button type="button" class="btn-icon" aria-label="关闭" @click="closeIpCheckCard()">✕</button>
+                                    </div>
+                                </div>
+                                <p class="ip-geo-line" x-show="ipCheckCard()?.identitySubline" x-text="ipCheckCard()?.identitySubline"></p>
+                                <div class="ip-chip-row">
+                                    <span class="status-pill" :class="ipCheckCard()?.nativeTone" x-show="ipCheckCard()?.nativePill" x-text="ipCheckCard()?.nativePill"></span>
+                                    <span class="status-pill" :class="ipCheckCard()?.ispTypeTone" x-show="ipCheckCard()?.ispTypePill" x-text="ipCheckCard()?.ispTypePill"></span>
+                                    <span class="status-pill" :class="ipCheckCard()?.dailyPillClass" x-text="ipCheckCard()?.dailyBadgeText"></span>
+                                    <span class="status-pill" :class="ipCheckCard()?.claudePillClass" x-text="ipCheckCard()?.claudeBadgeText"></span>
+                                </div>
+
+                                <div class="topology-pipeline" aria-label="流量与泄漏拓扑管线">
+                                    <template x-for="(st, sIdx) in (ipCheckCard()?.pipeline || [])" :key="sIdx">
+                                        <div class="pipe-node">
+                                            <div class="pipe-meta"><i class="dot" :class="st?.dot"></i><span class="pipe-stage" x-text="st?.stage"></span><span class="pipe-tag" x-text="st?.tag"></span></div>
+                                            <div class="pipe-val tabular" :class="{'mono': st?.mono}" x-text="st?.text"></div>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="ip-viz-bottom">
+                            <div class="viz-panel">
+                                <div class="viz-panel-head"><span>多源交叉风险与信任计量</span><span class="viz-legend-note">竖线 = 15% Claude 红线</span></div>
+                                <div class="bar-chart-list" x-show="(ipCheckCard()?.qualityBars || []).length">
+                                    <template x-for="bar in (ipCheckCard()?.qualityBars || [])" :key="bar?.key">
+                                        <div class="bar-chart-row">
+                                            <div class="bar-label-row">
+                                                <a class="bar-title" :href="bar?.url" target="_blank" rel="noopener noreferrer" x-text="bar?.title"></a>
+                                                <span class="bar-sub" x-show="bar?.subText" x-text="bar?.subText"></span>
+                                                <span class="bar-val tabular" x-text="bar?.valueText"></span>
+                                            </div>
+                                            <div class="bar-track">
+                                                <i class="bar-fill" :class="[bar?.toneClass, (bar?.barWidth || 0) > 0 ? 'has-val' : '']" :style="'width:' + (bar?.barWidth || 0) + '%'"></i>
+                                                <i class="bar-gate-tick" x-show="bar?.showClaudeGate" title="Claude < 15 阈值线"></i>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </div>
+                                <p class="muted-note" x-show="!(ipCheckCard()?.qualityBars || []).length">暂无分源计量数据</p>
+                            </div>
+
+                            <div class="viz-panel">
+                                <div class="viz-subblock">
+                                    <div class="viz-panel-head"><span>/24 同段邻居污染热力格</span><span class="viz-legend-note tabular" x-text="ipCheckCard()?.heatmapLegend"></span></div>
+                                    <div class="heatmap-32" aria-label="/24 邻居污染热力格">
+                                        <template x-for="(cell, cIdx) in (ipCheckCard()?.heatmapCells || [])" :key="cIdx"><i class="heat-cell" :class="cell"></i></template>
+                                    </div>
+                                </div>
+                                <div class="viz-subblock">
+                                    <div class="viz-panel-head"><span>7 库 DNSBL 黑名单护盾</span><span class="viz-legend-note tabular" :class="ipCheckCard()?.dnsblSummaryTone" x-text="ipCheckCard()?.dnsblSummary"></span></div>
+                                    <div class="dnsbl-strip">
+                                        <template x-for="zone in (ipCheckCard()?.dnsblZones || [])" :key="zone?.key"><span class="dnsbl-seg" :class="zone?.tone" x-text="zone?.label"></span></template>
+                                    </div>
+                                </div>
+                                <div class="align-pills">
+                                    <span class="status-pill" :class="ipCheckCard()?.tzPillTone" x-text="ipCheckCard()?.tzPillText"></span>
+                                    <span class="status-pill" :class="ipCheckCard()?.rdapPillTone" x-text="ipCheckCard()?.rdapPillText"></span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <ul class="reason-list is-veto" x-show="(ipCheckCard()?.vetoReasons || []).length"><template x-for="(reason, idx) in (ipCheckCard()?.vetoReasons || [])" :key="idx"><li x-text="reason"></li></template></ul>
+                        <ul class="reason-list is-warn" x-show="(ipCheckCard()?.warnings || []).length"><template x-for="(warn, idx) in (ipCheckCard()?.warnings || [])" :key="idx"><li x-text="warn"></li></template></ul>
+                        <div class="ext-links">
+                            <a :href="ipCheckCard()?.links?.ipinfo" target="_blank" rel="noopener noreferrer">IPinfo ↗</a>
+                            <a :href="ipCheckCard()?.links?.scamalytics" target="_blank" rel="noopener noreferrer">Scamalytics ↗</a>
+                            <a :href="ipCheckCard()?.links?.ip2location" target="_blank" rel="noopener noreferrer">IP2Location ↗</a>
+                            <a :href="ipCheckCard()?.links?.ippure" target="_blank" rel="noopener noreferrer">IPPure ↗</a>
+                            <a :href="ipCheckCard()?.links?.netcoffee" target="_blank" rel="noopener noreferrer">NetCoffee ↗</a>
+                        </div>
+                    </div>
+                </article>
+            </template>
+        </section>
+
+        <section x-show="showProgress" class="shared-progress-bar" aria-label="实时检测进度">
+            <div class="progress-meta">
+                <span class="progress-node" x-text="isStopping ? '正在停止并恢复配置…' : (isRunning ? (currentNode || '准备中…') : '已完成')"></span>
+                <div class="progress-actions">
+                    <span class="tabular progress-count" x-text="`${progress} / ${total}`"></span>
+                    <button type="button" class="btn-ghost btn-xs" x-show="isRunning && !isStopping" @click="stopCheck">停止</button>
+                </div>
+            </div>
+            <progress class="linear-progress" :value="progress" :max="total || 1"></progress>
+        </section>
+
+        <section class="workspace" x-show="nodes.length > 0">
+            <div class="fleet-strip" aria-label="节点批次分布概览">
+                <div class="fleet-panel">
+                    <div class="viz-panel-head">
+                        <span x-text="viewTab === 'claude' ? 'Claude 严选通过率分布' : '日常连通健康度分布'"></span>
+                        <span class="viz-legend-note tabular" x-text="nodes.length + ' 节点'"></span>
+                    </div>
+                    <div class="stacked-bar">
+                        <template x-for="seg in fleetDistribution().segments" :key="seg.key"><i class="stack-seg" :class="seg.tone" x-show="seg.count > 0" :style="'width:' + seg.pct + '%'"></i></template>
+                    </div>
+                    <div class="fleet-pills">
+                        <template x-for="seg in fleetDistribution().segments" :key="'pill-' + seg.key">
+                            <button type="button" class="mini-pill tabular" :class="{'is-active': seg.active}" @click="toggleHealthSegment(seg.key)">
+                                <i class="dot" :class="seg.dot"></i><span x-text="seg.label + ' ' + seg.dispPct + '%'"></span>
+                            </button>
+                        </template>
                     </div>
                 </div>
 
-                <div class="results-actions">
-                    <button class="small outline" @click="cycleSortByScore" x-text="sortByScoreLabel()"></button>
-                    <a href="/api/report" role="button" class="small outline" download="nodescope-report.json">匿名报告</a>
-                    <button class="small" @click="exportYaml" :disabled="selected.length === 0">
-                        导出选中 (<span x-text="selected.length"></span>)
+                <div class="fleet-panel">
+                    <div class="viz-panel-head"><span>原生住宅 vs 机房/广播</span><span class="viz-legend-note tabular" x-text="'已测 ' + fleetIspSplit().measuredCount"></span></div>
+                    <div class="stacked-bar">
+                        <i class="stack-seg seg-emerald" x-show="fleetIspSplit().nativeResPct > 0" :style="'width:' + fleetIspSplit().nativeResPct + '%'"></i>
+                        <i class="stack-seg seg-coral" x-show="fleetIspSplit().dcBroadcastPct > 0" :style="'width:' + fleetIspSplit().dcBroadcastPct + '%'"></i>
+                    </div>
+                    <div class="fleet-pills">
+                        <button type="button" class="mini-pill tabular" :class="{'is-active': screening.type === 'residential'}" @click="screening.type = screening.type === 'residential' ? '' : 'residential'; applyScreening()">
+                            <i class="dot dot-pass"></i><span x-text="'原生住宅 ' + fleetIspSplit().nativeResPct + '%'"></span>
+                        </button>
+                        <button type="button" class="mini-pill tabular" :class="{'is-active': screening.type === 'datacenter'}" @click="screening.type = screening.type === 'datacenter' ? '' : 'datacenter'; applyScreening()">
+                            <i class="dot dot-veto"></i><span x-text="'机房/广播 ' + fleetIspSplit().dcBroadcastPct + '%'"></span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="fleet-panel">
+                    <div class="viz-panel-head"><span>出口地区与延迟</span><span class="viz-legend-note tabular" x-text="'均延 ' + fleetRegionStats().avgDelayText"></span></div>
+                    <div class="region-pills">
+                        <template x-for="reg in fleetRegionStats().regions" :key="reg.code">
+                            <button type="button" class="mini-pill tabular" :class="{'is-active': reg.active}" @click="toggleRegionFilter(reg.code)">
+                                <span class="mono" x-text="reg.code"></span><span class="reg-cnt" x-text="reg.count"></span>
+                            </button>
+                        </template>
+                        <span class="muted-note" x-show="!fleetRegionStats().regions.length">待识别地区…</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="view-bar">
+                <div class="workspace-tabs" role="toolbar" aria-label="状态筛选">
+                    <div class="filter-tabs" x-show="viewTab === 'daily'">
+                        <button type="button" class="filter-tab" :class="{'is-active': dailyFilter === ''}" @click="dailyFilter = ''; applyScreening()"><span>全部</span><span class="tabular" x-text="nodes.length"></span></button>
+                        <button type="button" class="filter-tab" :class="{'is-active': dailyFilter === 'good'}" @click="dailyFilter = 'good'; applyScreening()"><i class="dot dot-pass"></i><span>顺畅</span><span class="tabular" x-text="dailySummaryCounts().good"></span></button>
+                        <button type="button" class="filter-tab" :class="{'is-active': dailyFilter === 'usable'}" @click="dailyFilter = 'usable'; applyScreening()"><i class="dot dot-warn"></i><span>可用</span><span class="tabular" x-text="dailySummaryCounts().usable"></span></button>
+                        <button type="button" class="filter-tab" :class="{'is-active': dailyFilter === 'bad'}" @click="dailyFilter = 'bad'; applyScreening()"><i class="dot dot-veto"></i><span>异常</span><span class="tabular" x-text="dailySummaryCounts().bad"></span></button>
+                    </div>
+                    <div class="filter-tabs" x-show="viewTab === 'claude'">
+                        <button type="button" class="filter-tab" :class="{'is-active': claudeFilter === 'all'}" @click="setClaudeFilter('all')"><span>全部</span><span class="tabular" x-text="nodes.length"></span></button>
+                        <button type="button" class="filter-tab" :class="{'is-active': claudeFilter === 'pass'}" @click="setClaudeFilter('pass')"><i class="dot dot-pass"></i><span>通过</span><span class="tabular" x-text="claudeSummaryCounts().pass"></span></button>
+                        <button type="button" class="filter-tab" :class="{'is-active': claudeFilter === 'warn'}" @click="setClaudeFilter('warn')"><i class="dot dot-warn"></i><span>待复核</span><span class="tabular" x-text="claudeSummaryCounts().warn"></span></button>
+                        <button type="button" class="filter-tab" :class="{'is-active': claudeFilter === 'veto'}" @click="setClaudeFilter('veto')"><i class="dot dot-veto"></i><span>淘汰</span><span class="tabular" x-text="claudeSummaryCounts().veto"></span></button>
+                        <button type="button" class="btn-ghost btn-xs" @click="runClaudeDeepAudit" :disabled="isBusy() || !nodes.length" x-text="claudeAuditing ? '复核中…' : '复核 /24'"></button>
+                    </div>
+                </div>
+
+                <div class="view-tools">
+                    <input type="search" class="filter-input" x-model="screening.keyword" @input.debounce.150ms="applyScreening" placeholder="筛选…" aria-label="筛选节点">
+                    <button type="button" class="btn-ghost btn-xs" @click="cycleSortByScore" x-text="sortShortLabel()"></button>
+                    <button type="button" class="btn-ghost btn-xs" @click="toggleSelectVisible()" :disabled="!exportEligibleNodes().length" x-text="allVisibleSelected() ? '取消' : '全选'"></button>
+                    <button type="button" id="btn-export-yaml" data-action="export-yaml" class="btn-primary btn-xs" @click="exportYaml" :disabled="isBusy() || selectedInActiveTab().length === 0">
+                        <span>导出</span><span class="tabular" x-show="selectedInActiveTab().length > 0" x-text="selectedInActiveTab().length"></span>
                     </button>
                 </div>
             </div>
 
-            <div class="screening-panel" aria-label="节点筛查">
-                <div class="screening-fields">
-                    <label>出口地区
-                        <input type="search" x-model="screening.region" @input.debounce.150ms="applyScreening" placeholder="新加坡 / SG" aria-label="筛查出口地区">
-                    </label>
-                    <label>网络类型
-                        <select x-model="screening.type" @change="$nextTick(() => applyScreening())" aria-label="筛查网络类型">
-                            <option value="">全部类型</option><option value="residential">住宅（无分歧）</option>
-                            <option value="datacenter">数据中心（无分歧）</option><option value="mobile">移动网络（无分歧）</option>
-                            <option value="isp">ISP（未证实住宅）</option><option value="unspecified">未细分</option>
-                            <option value="conflict">多源类型分歧</option><option value="unknown">类型未知</option>
-                        </select>
-                    </label>
-                    <label>污染度上限 %
-                        <input type="number" min="0" max="100" step="any" x-model="screening.maxPure" @input.debounce.150ms="applyScreening" placeholder="不限" aria-label="污染度上限">
-                    </label>
-                    <label class="low-risk-control"><input type="checkbox" x-model="screening.lowOnly" @change="$nextTick(() => applyScreening())">仅看低风险</label>
-                </div>
-                <div class="screening-actions">
-                    <span role="status" x-text="'符合 ' + filteredNodes().length + ' 个 · 已选 ' + selected.length + ' 个'"></span>
-                    <button type="button" class="small outline" @click="selectAll" :disabled="!filteredNodes().length">选择筛查结果</button>
-                    <button type="button" class="small secondary outline" @click="resetScreening">清空筛查</button>
-                </div>
-                <p class="screening-note">只筛选已有结果，不重复检测。低风险要求污染度≤20、综合分≤30、至少两个 DNSBL 源明确未命中；未知不算零分。</p>
-                <p role="alert" class="error-text" x-show="screeningError()" x-text="screeningError()"></p>
-                <details class="secondary-disclosure"><summary>更多筛查条件</summary>
-                    <div class="screening-fields">
-                        <label>节点关键词<input type="search" x-model="screening.keyword" @input.debounce.150ms="applyScreening" placeholder="名称、IP、ISP 或 ASN" aria-label="节点关键词"></label>
-                        <label>检测状态<select x-model="screening.status" @change="$nextTick(() => applyScreening())" aria-label="筛查检测状态">
-                            <option value="">全部状态</option><option value="low">符合低风险</option><option value="high">风险偏高</option>
-                            <option value="unknown">证据不足</option><option value="failed">检测失败</option><option value="pending">检测中</option><option value="other">未达低风险条件</option>
-                        </select></label>
-                    </div>
-                </details>
-            </div>
-            <div class="screening-empty" role="status" x-show="!filteredNodes().length && !screeningError()">没有符合条件的节点。可以清空或调整筛查条件；未测定的结果不会补成低风险。</div>
-            <div class="table-scroll compact-scroll" x-show="filteredNodes().length" role="region" aria-label="节点筛查结果" tabindex="0">
-                <table class="compact-table">
-                    <thead><tr>
-                        <th><input type="checkbox" @change="toggleAll" :checked="allVisibleSelected()" aria-label="选择当前筛查结果"></th>
-                        <th>节点</th><th>实测地区</th><th>污染度</th><th>类型</th><th>状态</th><th>证据</th>
-                    </tr></thead>
-                    <tbody><template x-for="node in filteredNodes()" :key="node.id">
-                        <tr :class="{'detail-selected': detailNodeId === node.id}">
-                            <td><input type="checkbox" :value="node.id" x-model="selected" :aria-label="'选择 ' + node.original_name"></td>
-                            <td class="node-name" x-text="node.original_name || node.name"></td>
-                            <td x-text="node.geo || '地区未测定'"></td>
-                            <td class="numeric" x-text="node.pure_score === 0 ? '0%' : (node.pure_score || '未测定')"></td>
-                            <td class="node-type" x-text="nodeTypeLabel(node)"></td>
-                            <td x-text="nodeStateLabel(node)"></td>
-                            <td><button type="button" class="small outline" @click="showNodeDetails(node)" :aria-expanded="detailNodeId === node.id" aria-controls="node-evidence" x-text="detailNodeId === node.id ? '收起' : '详情'"></button></td>
-                        </tr>
-                    </template></tbody>
-                </table>
-            </div>
-            <template x-if="focusedNode()">
-                <section id="node-evidence" class="evidence-panel" aria-label="节点检测证据">
-                    <div class="results-header"><h4 x-text="focusedNode().original_name || focusedNode().name"></h4>
-                        <button type="button" class="small secondary outline" @click="detailNodeId = null">关闭详情</button>
-                    </div>
-                    <p class="screening-note">逐源保留评分与类型。风险分越低越好，信任分越高越好；ISP 分类不单独证明住宅。</p>
-                    <p x-show="!(focusedNode().quality_sources || []).length">此记录没有五源证据。可重测补充，已有结果不会被当作零分。</p>
-                    <div class="source-grid"><template x-for="item in focusedNode().quality_sources || []" :key="item.source">
-                        <article class="source-evidence">
-                            <h5><a :href="item.url" target="_blank" rel="noopener noreferrer" x-text="item.title"></a></h5>
-                            <p class="source-score" x-text="item.risk_score != null ? '风险 ' + item.risk_score + '/100 ↓' : (item.trust_score != null ? '信任 ' + item.trust_score + '/100 ↑' : '评分未提供')"></p>
-                            <p x-text="item.ip_type || '类型未测定'"></p>
-                            <small x-show="item.asn_type" x-text="'ASN 类型：' + item.asn_type"></small>
-                            <small x-text="item.reason || (item.status === 'ok' ? '已取得数据' : '未取得有效证据')"></small>
-                            <small x-text="item.checked_at ? new Date(item.checked_at).toLocaleString() : '检测时间未知'"></small>
-                        </article>
-                    </template></div>
-                    <details class="secondary-disclosure"><summary>网络与附加检测</summary>
-                        <dl class="network-facts">
-                            <div><dt>出口 IP</dt><dd x-text="focusedNode().ip || '未知'"></dd></div>
-                            <div><dt>ISP / ASN</dt><dd x-text="[focusedNode().isp, focusedNode().asn].filter(Boolean).join(' / ') || '未知'"></dd></div>
-                            <div><dt>延迟</dt><dd x-text="formatDelay(focusedNode())"></dd></div>
-                            <div><dt>综合风险</dt><dd x-text="formatRiskScore(focusedNode())"></dd></div>
-                            <div><dt>DNS 泄漏</dt><dd x-text="focusedNode().dns_leak_state || 'unknown'"></dd></div>
-                            <div><dt>服务访问</dt><dd x-text="focusedNode().unlock_summary || '未检测'"></dd></div>
-                        </dl>
-                        <button type="button" class="small outline" @click="recheckNode(focusedNode())" :disabled="isRunning || isRechecking">重新检测此节点</button>
-                    </details>
-                </section>
-            </template>
-            <details class="technical-disclosure"><summary>完整技术指标与编辑操作</summary>
-            <div class="table-scroll" role="region" aria-label="节点检测结果，可横向滚动" tabindex="0">
-            <table role="grid">
-                <thead>
-                    <tr>
-                        <th><input type="checkbox" @change="toggleAll" :checked="allVisibleSelected()" aria-label="选择当前筛查结果"></th>
-                        <th>节点名</th>
-                        <th>IP</th>
-                        <th>延迟</th>
-                        <th>归属地</th>
-                        <th>ISP/ASN</th>
-                        <th @click="cycleSortByScore" style="cursor:pointer" title="按综合分排序">综合分</th>
-                        <th>风控</th>
-                        <th>多源纯净度 / 类型</th>
-                        <th>风险标记</th>
-                        <th>DNS 泄漏 <small style="opacity:0.6">仅供参考</small></th>
-                        <th x-show="config.unlock_enabled">解锁 <small style="opacity:0.6">仅供参考</small></th>
-                        <th x-show="config.ipv6_enabled">IPv6</th>
-                        <th x-show="config.fast_mode">共享</th>
-                        <th x-show="!config.fast_mode">Bot</th>
-                        <th>类型</th>
-                        <th>数据源</th>
-                        <th>操作</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <template x-for="node in filteredNodes()" :key="node.id">
-                        <tr :class="{'degraded': node.source !== 'ping0'}">
-                            <td>
-                                <input type="checkbox" :value="node.id" x-model="selected">
-                            </td>
-                            <td>
-                                <span x-show="editingId !== node.id" x-text="node.name" @dblclick="startEdit(node)"
-                                    class="editable"></span>
-                                <input x-show="editingId === node.id" x-model="editValue" @blur="saveEdit(node)"
-                                    @keyup.enter="saveEdit(node)" @keyup.escape="cancelEdit" class="inline-edit">
-                            </td>
-                            <td x-text="node.ip"></td>
-                            <td><span :class="delayClass(node)" x-text="formatDelay(node)"></span></td>
-                            <td x-text="node.geo || '—'"></td>
-                            <td x-text="(node.isp || node.asn) ? ((node.isp || '') + (node.isp && node.asn ? ' · ' : '') + (node.asn || '')) : '—'"></td>
-                            <td><span :class="riskScoreClass(node.risk_level)" x-text="formatRiskScore(node)"></span></td>
-                            <td><span :class="getRiskClass(node.risk)" x-text="node.risk"></span></td>
-                            <td class="quality-cell">
-                                <small x-text="node.quality_risk || ''"></small>
-                                <details x-show="(node.quality_sources || []).length">
-                                    <summary x-text="node.quality_type || '来源结果'"></summary>
-                                    <template x-for="item in (node.quality_sources || [])" :key="item.source">
-                                        <p>
-                                            <a :href="item.url" target="_blank" rel="noopener noreferrer" x-text="item.title"></a>
-                                            <span x-text="item.risk_score != null ? ' 风险 ' + item.risk_score + '/100↓' : (item.trust_score != null ? ' 信任 ' + item.trust_score + '/100↑' : ' 风险未知')"></span>
-                                            <span x-text="' · ' + (item.ip_type || '类型未知')"></span>
-                                            <small x-show="item.reason" x-text="item.reason"></small>
-                                            <small x-text="(item.status === 'ok' ? '已取得数据' : item.status === 'partial' ? '仅基础信息' : '未测定') + ' · ' + (item.checked_at ? new Date(item.checked_at).toLocaleString() : '')"></small>
-                                        </p>
-                                    </template>
-                                </details>
-                                <span x-show="!(node.quality_sources || []).length">—</span>
-                            </td>
-                            <td><span :class="getRiskMark(node).cls" x-text="getRiskMark(node).text"></span></td>
-                            <td>
-                                <span x-show="node.dns_leak_state === 'leak'" class="risk-red"
-                                    x-text="'⚠ ' + (node.dns_ip || '')"></span>
-                                <span x-show="node.dns_leak_state === 'clean'" class="risk-green">✓ 代理</span>
-                                <span x-show="node.dns_leak_state !== 'leak' && node.dns_leak_state !== 'clean'">—</span>
-                            </td>
-                            <td x-show="config.unlock_enabled" x-text="node.unlock_summary || '—'"
-                                :title="node.unlock_summary || ''"></td>
-                            <td x-show="config.ipv6_enabled">
-                                <span x-show="node.ipv6" class="risk-green" x-text="formatIPv6(node)"></span>
-                                <span x-show="!node.ipv6">—</span>
-                            </td>
-                            <td x-show="config.fast_mode"><span :class="getSharedClass(node.shared)"
-                                    x-text="node.shared || 'N/A'"></span></td>
-                            <td x-show="!config.fast_mode"><span :class="getRiskClass(node.bot)"
-                                    x-text="node.bot || 'N/A'"></span></td>
-                            <td x-text="`${node.type || '未知'}|${node.native || '未知'}`" :title="node.multi_native_reason || ''"></td>
-                            <td>
-                                <span
-                                    :class="{'source-ping0': node.source === 'ping0', 'source-ippure': node.source === 'ippure'}"
-                                    x-text="node.source"></span>
-                            </td>
-                            <td>
-                                <button class="small outline" @click="startEdit(node)">✏️</button>
-                                <button class="small outline secondary" @click="recheckNode(node)"
-                                    :disabled="isRunning || isRechecking" title="重新检测此节点">
-                                    <span x-show="!isRechecking || editingId === node.id">🔄</span>
-                                    <span x-show="isRechecking && editingId !== node.id" style="opacity:0.5">⏳</span>
-                                </button>
-                                <button class="small outline danger" @click="deleteNode(node)">🗑️</button>
-                            </td>
-                        </tr>
-                    </template>
-                </tbody>
-            </table>
-            </div>
-            </details>
-        </section>
+            <p class="no-match" x-show="nodes.length > 0 && !activeVisibleNodes().length">无匹配节点</p>
 
-        <details class="history-disclosure"><summary>历史记录与趋势</summary>
-        <!-- History snapshots (read-only) -->
-        <section class="results-section" style="margin-top: 1.5rem;">
-            <div class="results-header">
-                <h3>历史记录</h3>
-                <div class="results-actions">
-                    <button type="button" class="small outline" @click="loadHistory"
-                        :disabled="historyLoading" :aria-busy="historyLoading">刷新</button>
-                    <button type="button" class="small outline" @click="loadTrend"
-                        :disabled="trendLoading" :aria-busy="trendLoading">趋势</button>
-                    <button type="button" class="small secondary" x-show="selectedHistory"
-                        @click="closeHistory">关闭明细</button>
+            <div class="telemetry-list" x-show="activeVisibleNodes().length > 0" role="table" aria-label="节点可视化遥测列表">
+                <div class="telemetry-head" role="row">
+                    <span></span><span>节点 / 地区</span><span>出口 IP / 属性</span><span>污染度</span><span>延迟</span>
+                    <span x-text="viewTab === 'claude' ? '/24 邻段 & 严选诊断' : '网络归属 & 诊断'"></span><span>结论</span>
+                </div>
+                <template x-for="node in activeVisibleNodes()" :key="viewTab + '-' + node.id">
+                    <div class="telemetry-row" role="row" data-node-row :class="{'is-selected': isNodeSelected(node.id), 'is-focused': isNodeFocused(node.id)}" @click="showNodeDetails(node)">
+                        <div class="col-check" @click.stop>
+                            <input type="checkbox" class="node-check" :value="node.id" x-model.number="selected" :disabled="(viewTab === 'claude' && claudeVerdict(node) === 'veto') || node.status === 'pending'" :aria-label="'选择 ' + (node.original_name || node.name)">
+                        </div>
+                        <div class="col-name"><span class="row-region mono" x-show="nodeCountry(node)" x-text="nodeCountry(node)"></span><span class="row-title" x-text="displayNodeName(node)" :title="node.name || node.original_name"></span></div>
+                        <div class="col-egress"><span class="mono row-ip" x-text="node.ip && node.ip !== '...' ? node.ip : '—'"></span><span class="status-pill pill-compact" :class="nodeAttrTone(node)" x-text="nodeAttrBadge(node)"></span></div>
+                        <div class="col-purity"><span class="inline-meter"><span class="meter-track"><i class="meter-fill" :class="[purityBarTone(node), purityBarWidth(node) > 0 ? 'has-val' : '']" :style="'width:' + purityBarWidth(node) + '%'"></i></span><span class="tabular meter-num" x-text="purityDisplay(node)"></span></span></div>
+                        <div class="col-delay"><span class="inline-meter delay-meter"><span class="meter-track"><i class="meter-fill" :class="[delayBarTone(node), delayBarWidth(node) > 0 ? 'has-val' : '']" :style="'width:' + delayBarWidth(node) + '%'"></i></span><span class="tabular meter-num" x-text="formatDelay(node)"></span></span></div>
+                        <div class="col-diag">
+                            <span class="mini-heat" x-show="nodeMiniHeatmap(node)?.sampled || viewTab === 'claude'"><template x-for="(hc, hIdx) in (nodeMiniHeatmap(node)?.cells || [])" :key="hIdx"><i class="heat-cell" :class="hc"></i></template></span>
+                            <span class="diag-pass" x-show="viewTab === 'claude' && claudeVerdict(node) === 'pass'" x-text="'自动项全绿' + (node.claude_audit?.neighbor_summary?.text ? ' · /24 ' + node.claude_audit.neighbor_summary.text : '')"></span>
+                            <span class="diag-reason" :class="claudeDiagnosticTone(node)" x-show="!(viewTab === 'claude' && claudeVerdict(node) === 'pass')" x-text="rowDiagnosticText(node)"></span>
+                        </div>
+                        <div class="col-verdict"><span class="status-pill" :class="lensPillClass(node)" x-text="lensPillText(node)"></span></div>
+                    </div>
+                </template>
+            </div>
+        </section>
+    </main>
+
+    <template x-if="focusedNode()">
+        <div class="sheet-backdrop" @click.self="detailNodeId = null">
+            <section id="node-evidence" class="detail-sheet" role="dialog" aria-modal="true" aria-label="节点详情">
+                <div class="sheet-head">
+                    <h3 class="sheet-title" x-show="!isNodeEditing(focusedNode()?.id)" @dblclick="focusedNode() && startEdit(focusedNode())" x-text="nodeDisplayName(focusedNode())"></h3>
+                    <input type="text" class="inline-edit" x-show="isNodeEditing(focusedNode()?.id)" x-model="editValue"
+                        @blur="focusedNode() && saveEdit(focusedNode())" @keyup.enter="focusedNode() && saveEdit(focusedNode())" @keyup.escape="cancelEdit()">
+                    <div class="sheet-actions">
+                        <button type="button" class="btn-ghost btn-xs" x-show="!isNodeEditing(focusedNode()?.id)" @click="focusedNode() && startEdit(focusedNode())" :disabled="isRunning || isStopping">改名</button>
+                        <button type="button" class="btn-ghost btn-xs" @click="focusedNode() && recheckNode(focusedNode())" :disabled="isBusy()" x-text="isRechecking ? '检测中…' : '重新检测'"></button>
+                        <button type="button" class="btn-ghost btn-xs is-danger" @click="focusedNode() && deleteNode(focusedNode())" :disabled="isRunning || isStopping">删除</button>
+                        <button type="button" class="btn-icon" aria-label="关闭" @click="detailNodeId = null">✕</button>
+                    </div>
+                </div>
+
+                <div class="sheet-hero">
+                    <div class="ip-radial-col">
+                        <div class="radial-gauge radial-sm" :class="nodeRadialMetrics(focusedNode())?.toneClass">
+                            <svg viewBox="0 0 120 120" width="104" height="104" aria-hidden="true">
+                                <circle class="arc-track" cx="60" cy="60" r="46" transform="rotate(150 60 60)" :stroke-dasharray="nodeRadialMetrics(focusedNode())?.trackDasharray"></circle>
+                                <circle class="arc-fill" cx="60" cy="60" r="46" transform="rotate(150 60 60)" :stroke-dasharray="nodeRadialMetrics(focusedNode())?.valueDasharray"></circle>
+                            </svg>
+                            <div class="radial-center">
+                                <span class="radial-pct tabular" x-text="purityDisplay(focusedNode())"></span>
+                                <span class="radial-lvl" x-text="nodeRadialMetrics(focusedNode())?.levelText"></span>
+                            </div>
+                        </div>
+                        <div class="spectrum-bar"><i class="sp-1"></i><i class="sp-2"></i><i class="sp-3"></i><i class="sp-4"></i><i class="sp-5"></i><span class="spectrum-cursor" x-show="purityNumber(focusedNode()) !== null" :style="'left:' + purityPercentNum(focusedNode()) + '%'"></span></div>
+                    </div>
+                    <div class="sheet-identity">
+                        <strong class="mono sheet-ip" x-text="focusedNode()?.ip || '—'"></strong>
+                        <span class="sheet-sub" x-text="[focusedNode()?.geo, focusedNode()?.isp, focusedNode()?.asn].filter(Boolean).join(' · ') || '—'"></span>
+                        <div class="ip-chip-row">
+                            <span class="status-pill" :class="nodeAttrTone(focusedNode())" x-text="nodeAttrBadge(focusedNode())"></span>
+                            <span class="status-pill pill-muted tabular" x-text="'延迟 ' + formatDelay(focusedNode())"></span>
+                            <span class="status-pill" :class="lensPillClass(focusedNode())" x-text="lensPillText(focusedNode())"></span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="viz-panel">
+                    <div class="viz-panel-head"><span>多源风险与信任计量</span><span class="viz-legend-note">15% 红线</span></div>
+                    <div class="bar-chart-list" x-show="(nodeQualityBars(focusedNode()) || []).length">
+                        <template x-for="bar in (nodeQualityBars(focusedNode()) || [])" :key="bar?.key">
+                            <div class="bar-chart-row">
+                                <div class="bar-label-row">
+                                    <a class="bar-title" :href="bar?.url" target="_blank" rel="noopener noreferrer" x-text="bar?.title"></a>
+                                    <span class="bar-sub" x-show="bar?.subText" x-text="bar?.subText"></span>
+                                    <span class="bar-val tabular" x-text="bar?.valueText"></span>
+                                </div>
+                                <div class="bar-track">
+                                    <i class="bar-fill" :class="[bar?.toneClass, (bar?.barWidth || 0) > 0 ? 'has-val' : '']" :style="'width:' + (bar?.barWidth || 0) + '%'"></i>
+                                    <i class="bar-gate-tick" x-show="bar?.showClaudeGate"></i>
+                                </div>
+                            </div>
+                        </template>
+                    </div>
+                    <p class="muted-note" x-show="!(nodeQualityBars(focusedNode()) || []).length">暂无分源计量数据</p>
+                </div>
+
+                <div class="viz-panel">
+                    <div class="viz-subblock">
+                        <div class="viz-panel-head"><span>/24 同段邻居热力格</span><span class="viz-legend-note tabular" x-text="nodeHeatmap(focusedNode())?.legend"></span></div>
+                        <div class="heatmap-32"><template x-for="(cell, cIdx) in (nodeHeatmap(focusedNode())?.cells || [])" :key="cIdx"><i class="heat-cell" :class="cell"></i></template></div>
+                    </div>
+                    <div class="viz-subblock">
+                        <div class="viz-panel-head"><span>7 库 DNSBL 矩阵</span><span class="viz-legend-note tabular" x-text="nodeDnsbl(focusedNode())?.summaryText"></span></div>
+                        <div class="dnsbl-strip"><template x-for="zone in (nodeDnsbl(focusedNode())?.zones || [])" :key="zone?.key"><span class="dnsbl-seg" :class="zone?.tone" x-text="zone?.label"></span></template></div>
+                    </div>
+                    <div class="align-pills">
+                        <span class="status-pill" :class="nodeAlignment(focusedNode())?.tzTone" x-text="nodeAlignment(focusedNode())?.tzLabel"></span>
+                        <span class="status-pill" :class="nodeAlignment(focusedNode())?.rdapTone" x-text="nodeAlignment(focusedNode())?.rdapLabel"></span>
+                    </div>
+                </div>
+
+                <ul class="reason-list is-veto" x-show="(focusedNode()?.claude_audit?.veto_reasons || []).length"><template x-for="(reason, idx) in (focusedNode()?.claude_audit?.veto_reasons || [])" :key="idx"><li x-text="reason"></li></template></ul>
+                <ul class="reason-list is-warn" x-show="(focusedNode()?.claude_audit?.warnings || []).length"><template x-for="(warn, idx) in (focusedNode()?.claude_audit?.warnings || [])" :key="idx"><li x-text="warn"></li></template></ul>
+
+                <div class="ext-links">
+                    <a :href="focusedNode()?.claude_audit?.review_links?.ipinfo || ('https://ipinfo.io/' + (focusedNode()?.ip || ''))" target="_blank" rel="noopener noreferrer">IPinfo ↗</a>
+                    <a :href="focusedNode()?.claude_audit?.review_links?.scamalytics || ('https://scamalytics.com/ip/' + (focusedNode()?.ip || ''))" target="_blank" rel="noopener noreferrer">Scamalytics ↗</a>
+                    <a :href="focusedNode()?.claude_audit?.review_links?.ip2location || ('https://www.ip2location.com/' + (focusedNode()?.ip || ''))" target="_blank" rel="noopener noreferrer">IP2Location ↗</a>
+                    <a :href="focusedNode()?.claude_audit?.review_links?.ippure || 'https://ippure.com/'" target="_blank" rel="noopener noreferrer">IPPure ↗</a>
+                    <a :href="focusedNode()?.claude_audit?.review_links?.netcoffee_claude || 'https://ip.net.coffee/claude/'" target="_blank" rel="noopener noreferrer">NetCoffee ↗</a>
+                </div>
+            </section>
+        </div>
+    </template>
+
+    <dialog x-ref="historyModal" class="modal-dialog" @click.self="$refs.historyModal.close()">
+        <div class="modal-panel">
+            <div class="modal-head">
+                <h3>历史</h3>
+                <div class="modal-head-actions">
+                    <button type="button" class="btn-ghost btn-xs" @click="trendOpen ? (trendOpen = false) : loadTrend()" :disabled="trendLoading" x-text="trendOpen ? '列表' : '趋势'"></button>
+                    <button type="button" class="btn-ghost btn-xs" @click="loadHistory" :disabled="historyLoading">刷新</button>
+                    <button type="button" class="btn-icon" aria-label="关闭" @click="$refs.historyModal.close()">✕</button>
                 </div>
             </div>
-            <small x-show="historyError" class="error-text" x-text="historyError"
-                style="display: block; margin-bottom: 0.5rem;"></small>
-            <div x-show="!historyLoading && !historyItems.length"
-                style="color: var(--text-muted); font-size: 0.9rem;">暂无历史快照</div>
-            <ul x-show="historyItems.length" style="list-style: none; padding: 0; margin: 0;">
+            <p class="inline-alert" x-show="historyError || trendError" x-text="historyError || trendError"></p>
+            <p class="muted-note" x-show="!historyLoading && !historyItems.length">暂无快照</p>
+            <ul class="history-list" x-show="historyItems.length && !selectedHistory && !trendOpen">
                 <template x-for="item in historyItems" :key="item.name">
-                    <li @click="openHistory(item.name)"
-                        style="padding: 0.6rem 0.8rem; margin-bottom: 0.4rem; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; cursor: pointer;">
-                        <div style="display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
-                            <span x-text="item.created_at || item.name"></span>
-                            <span x-text="(item.node_count || 0) + ' 节点'"></span>
-                        </div>
-                        <small style="color: var(--text-muted);"
-                            x-text="historySummaryText(item.summary)"></small>
+                    <li class="history-row" @click="openHistory(item.name)">
+                        <span class="mono" x-text="item.created_at || item.name"></span>
+                        <span class="tabular muted-note" x-text="[((item.node_count || 0) + ' 节点'), historySummaryText(item.summary)].filter(Boolean).join(' · ')"></span>
                     </li>
                 </template>
             </ul>
-
-            <div x-show="trendOpen" style="margin-top: 1rem;">
-                <div class="results-header">
-                    <h4 style="margin: 0;">历史趋势</h4>
-                    <button type="button" class="small secondary" @click="trendOpen = false">关闭</button>
-                </div>
-                <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin: 0.5rem 0;">
-                    <select x-model="trendNode" style="width: auto; margin: 0; min-width: 12rem;">
-                        <template x-for="n in trendNodeOptions()" :key="n">
-                            <option :value="n" x-text="n"></option>
-                        </template>
-                    </select>
-                    <button type="button" class="small" @click="loadTrend"
-                        :disabled="trendLoading">查看趋势</button>
-                </div>
-                <small x-show="trendError" class="error-text" x-text="trendError"
-                    style="display: block; margin-bottom: 0.5rem;"></small>
-                <div x-show="!trendLoading && !historyItems.length"
-                    style="color: var(--text-muted); font-size: 0.9rem;">暂无历史快照</div>
-                <div x-show="!trendLoading && historyItems.length && !trendItems.length"
-                    style="color: var(--text-muted); font-size: 0.9rem;">该节点暂无历史趋势</div>
-                <div x-show="!trendLoading && trendItems.length">
-                    <div x-show="trendChartPoints().length < 2"
-                        style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 0.5rem;">数据不足</div>
-                    <div x-show="trendChartPoints().length >= 2" style="margin-bottom: 0.75rem;">
-                        <svg viewBox="0 0 600 160" width="100%" height="160"
-                            style="max-width: 100%; background: rgba(255,255,255,0.02); border-radius: 8px;">
-                            <polyline :points="trendPolyline()" fill="none" stroke="#10b981"
-                                stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>
-                            <g x-html="trendCirclesHtml()"></g>
-                            <g x-html="trendAxisHtml()"></g>
-                        </svg>
-                    </div>
-                    <div style="overflow-x: auto;">
-                        <table role="grid">
-                            <thead>
-                                <tr>
-                                    <th>时间</th>
-                                    <th>综合分</th>
-                                    <th>等级</th>
-                                    <th>黑名单</th>
-                                    <th>DNS 泄漏</th>
-                                    <th>来源</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <template x-for="(row, idx) in trendItems" :key="idx">
-                                    <tr>
-                                        <td x-text="trendTimeLabel(row.time)"></td>
-                                        <td x-text="trendCell(row.risk_score)"></td>
-                                        <td x-text="trendCell(row.risk_level)"></td>
-                                        <td x-text="row.dnsbl_blacklisted ? '⛔' : '—'"></td>
-                                        <td>
-                                            <span x-show="row.dns_leak_state === 'leak'"
-                                                class="risk-red">泄漏</span>
-                                            <span x-show="row.dns_leak_state !== 'leak'"
-                                                x-text="trendCell(row.dns_leak_state)"></span>
-                                        </td>
-                                        <td x-text="trendCell(row.source)"></td>
-                                    </tr>
-                                </template>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
+            <div x-show="trendOpen && historyItems.length" class="history-subview">
+                <div class="modal-bar"><select x-model="trendNode" @change="loadTrend()"><template x-for="n in trendNodeOptions()" :key="n"><option :value="n" x-text="n"></option></template></select></div>
+                <svg x-show="trendChartPoints().length >= 2" viewBox="0 0 600 160" width="100%" height="140" class="trend-svg">
+                    <polyline :points="trendPolyline()" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>
+                    <g x-html="trendCirclesHtml()"></g><g x-html="trendAxisHtml()"></g>
+                </svg>
+                <p class="muted-note" x-show="!trendLoading && trendChartPoints().length < 2">数据不足</p>
             </div>
-
-            <div x-show="selectedHistory" style="margin-top: 1rem;">
-                <div class="results-header">
-                    <h4 style="margin: 0;">快照明细</h4>
-                    <button type="button" class="small secondary" @click="closeHistory">关闭</button>
-                </div>
-                <div style="overflow-x: auto;">
-                    <table role="grid">
-                        <thead>
-                            <tr>
-                                <th>name</th>
-                                <th>ip</th>
-                                <th>pure_score</th>
-                                <th>risk</th>
-                                <th>geo</th>
-                                <th>isp</th>
-                                <th>asn</th>
-                                <th>ip_type</th>
-                                <th>dnsbl</th>
-                                <th>dns_leak</th>
-                                <th>status</th>
-                            </tr>
-                        </thead>
+            <div x-show="selectedHistory" class="history-subview">
+                <div class="modal-bar"><button type="button" class="btn-ghost btn-xs" @click="closeHistory()">← 返回</button></div>
+                <div class="mini-table-wrap">
+                    <table class="mini-table">
+                        <thead><tr><th>节点</th><th>IP</th><th>纯净度</th><th>地区</th><th>类型</th></tr></thead>
                         <tbody>
-                            <template
-                                x-for="(node, idx) in (selectedHistory && selectedHistory.nodes) || []"
-                                :key="idx">
-                                <tr>
-                                    <td x-text="histCell(node.name)"></td>
-                                    <td x-text="histCell(node.ip)"></td>
-                                    <td x-text="histCell(node.pure_score)"></td>
-                                    <td x-text="histCell(node.risk)"></td>
-                                    <td x-text="histCell(node.geo)"></td>
-                                    <td x-text="histCell(node.isp)"></td>
-                                    <td x-text="histCell(node.asn)"></td>
-                                    <td x-text="histCell(node.ip_type)"></td>
-                                    <td x-text="histDnsbl(node)"></td>
-                                    <td x-text="histCell(node.dns_leak_state)"></td>
-                                    <td x-text="histCell(node.status)"></td>
-                                </tr>
+                            <template x-for="(n, idx) in (selectedHistory?.nodes || [])" :key="idx">
+                                <tr><td x-text="histCell(n.name)"></td><td class="mono" x-text="histCell(n.ip)"></td><td class="tabular" x-text="histCell(n.pure_score)"></td><td x-text="histCell(n.geo)"></td><td x-text="histCell(n.ip_type)"></td></tr>
                             </template>
                         </tbody>
                     </table>
                 </div>
             </div>
-        </section>
+        </div>
+    </dialog>
 
-        </details>
-
-        <!-- Export Modal -->
-        <dialog x-ref="exportModal">
-            <article>
-                <header>
-                    <button aria-label="Close" class="close" @click="$refs.exportModal.close()"></button>
-                    <h3>导出 YAML</h3>
-                </header>
-                <!-- CodeMirror container for syntax highlighting -->
-                <div id="export-editor" style="margin-bottom: 1rem;"></div>
-                <div x-show="subscribeUrl" style="margin-bottom: 1rem;">
-                    <label><small>订阅更新链接 — Verge 只需导入一次，之后对该配置点「更新」即可刷新检测结果与流量</small></label>
-                    <div style="display: flex; gap: 0.5rem;">
-                        <input readonly :value="absoluteSubscribeUrl()" onclick="this.select()">
-                        <button class="secondary" @click="copySubscribeUrl">🔗 复制链接</button>
+    <dialog x-ref="settingsModal" class="modal-dialog" @click.self="$refs.settingsModal.close()">
+        <div class="modal-panel modal-wide">
+            <div class="modal-head">
+                <h3>设置</h3>
+                <div class="modal-head-actions">
+                    <a href="/api/report" class="btn-ghost btn-xs" download="nodescope-report.json">匿名报告</a>
+                    <button type="button" class="btn-icon" aria-label="关闭" @click="$refs.settingsModal.close()">✕</button>
+                </div>
+            </div>
+            <div class="settings-grid">
+                <div class="settings-col">
+                    <div class="field-head">
+                        <span>手动 YAML</span>
+                        <button type="button" class="btn-primary btn-xs" @click="startManualYamlFromModal()" :disabled="isBusy() || !yamlContent.trim()">扫描 YAML</button>
+                    </div>
+                    <div id="yaml-editor" class="yaml-editor"></div>
+                </div>
+                <div class="settings-col settings-options">
+                    <label class="check-row"><input type="checkbox" x-model="config.fast_mode"><span>极速 API 模式</span></label>
+                    <label class="check-row"><input type="checkbox" x-model="config.fallback"><span>数据源自动降级</span></label>
+                    <label class="check-row"><input type="checkbox" x-model="config.enable_multi_source"><span>多源交叉验证</span></label>
+                    <label class="check-row"><input type="checkbox" x-model="config.dnsbl_enabled"><span>DNSBL 黑名单校验</span></label>
+                    <label class="check-row"><input type="checkbox" x-model="config.dns_leak_enabled"><span>DNS 泄漏检测</span></label>
+                    <label class="check-row"><input type="checkbox" x-model="config.unlock_enabled"><span>AI / 流媒体解锁探测</span></label>
+                    <label class="check-row"><input type="checkbox" x-model="config.ipv6_enabled"><span>IPv6 出口探测</span></label>
+                    <label class="field-label">优先数据源<select x-model="config.source"><option value="ippure">IPPure</option><option value="ping0">Ping0</option></select></label>
+                    <label class="field-label">跳过关键词<input type="text" x-model="config.skip_keywords_str"></label>
+                    <details class="sub-details">
+                        <summary>高级接口与密钥</summary>
+                        <div class="sub-fields">
+                            <input type="text" x-model="config.clash_api_url" placeholder="Clash API (http://127.0.0.1:9097)">
+                            <input type="password" x-model="config.clash_api_secret" placeholder="Clash API Secret">
+                            <input type="text" x-model="config.output_suffix" placeholder="输出后缀 (_checked)">
+                            <input type="password" x-model="config.abuseipdb_key" placeholder="AbuseIPDB Key">
+                            <input type="password" x-model="config.ip2location_key" placeholder="IP2Location Key">
+                            <input type="password" x-model="config.ipqs_key" placeholder="IPQS Key">
+                        </div>
+                    </details>
+                    <div class="webrtc-bar">
+                        <button type="button" class="btn-secondary btn-xs" @click="runWebrtcCheck" :disabled="webrtcRunning">WebRTC 泄漏检测</button>
+                        <span class="muted-note" x-show="webrtcMessage" x-text="webrtcMessage"></span>
+                        <span class="err-inline" x-show="webrtcError" x-text="webrtcError"></span>
                     </div>
                 </div>
-                <footer>
-                    <div style="display: flex; gap: 0.5rem; width: 100%;">
-                        <button @click="downloadYaml">💾 下载</button>
-                        <button class="secondary" @click="copyYaml">📋 复制</button>
-                        <button class="contrast" @click="importToClash" style="margin-left: auto;">🚀 导入 Clash</button>
-                    </div>
-                </footer>
-            </article>
-        </dialog>
-    </main>
+            </div>
+        </div>
+    </dialog>
+
+    <dialog x-ref="exportModal" class="modal-dialog" @click.self="$refs.exportModal.close()">
+        <div class="modal-panel modal-wide">
+            <div class="modal-head">
+                <h3>导出 YAML</h3>
+                <div class="modal-head-actions">
+                    <span class="mono muted-note" x-text="exportFilename"></span>
+                    <button type="button" class="btn-icon" aria-label="关闭" @click="$refs.exportModal.close()">✕</button>
+                </div>
+            </div>
+            <div id="export-editor" class="export-editor"></div>
+            <div class="sub-url-row" x-show="subscribeUrl">
+                <input type="text" class="mono" readonly :value="absoluteSubscribeUrl()" onclick="this.select()">
+                <button type="button" class="btn-secondary btn-xs" @click="copySubscribeUrl">复制订阅链接</button>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn-secondary" @click="downloadYaml">下载</button>
+                <button type="button" class="btn-secondary" @click="copyYaml">复制</button>
+                <button type="button" class="btn-primary" @click="importToClash">导入 Clash</button>
+            </div>
+        </div>
+    </dialog>
 
     <script src="/static/js/screening.js"></script>
     <script src="/static/js/app.js"></script>
 </body>
-
 </html>

@@ -103,11 +103,106 @@
             if (limit !== null && (pure === null || pure > limit)) return false;
             if (filters.lowOnly && !lowRisk(node)) return false;
             if (filters.status && state(node) !== filters.status) return false;
-            if (keyword && ![node.name, node.original_name, node.ip, node.isp, node.asn].some(value => String(value || '').toLowerCase().includes(keyword))) return false;
+            if (keyword && ![node.name, node.original_name, node.ip, node.geo, node.isp, node.asn].some(value => String(value || '').toLowerCase().includes(keyword)) && !matchesRegion(node, keyword, region(keyword))) return false;
             return true;
         });
     }
-    const api = { number, region, country, types, typeLabel, measured, highRisk, lowRisk, state, filter, stateLabel: node => stateNames[state(node)] };
+    const dailyNames = {
+        good: '🟢 日常顺畅',
+        usable: '🟡 日常可用',
+        bad: '🔴 节点异常',
+        pending: '⏳ 检测中',
+        unknown: '❔ 待测定'
+    };
+    const dailyDefaultNotes = {
+        good: '连通正常；机房/共享属机场常态，适合日常浏览与常规使用',
+        usable: '多人共享或延迟偏高，普通网页与视频正常可用',
+        bad: '节点不可达、命中黑名单或极端污染，日常建议避开',
+        pending: '等待检测结果',
+        unknown: '待测定'
+    };
+    function dailyState(node) {
+        if (!node) return 'unknown';
+        if (node.daily_grade && dailyNames[node.daily_grade.daily_status]) {
+            return node.daily_grade.daily_status;
+        }
+        if (node.status === 'pending') return 'pending';
+        if (String(node.status || '').startsWith('❌') || ['failed', 'timeout', 'error'].includes(node.source) ||
+            ['', '...', '❓', 'Error'].includes(String(node.ip || ''))) return 'bad';
+        if (node.dnsbl_blacklisted === true || node.is_tor === true) return 'bad';
+        const pure = number(node.pure_score !== undefined && node.pure_score !== '' ? node.pure_score : node.risk);
+        const abuse = number(node.abuse_score);
+        const ipqs = number(node.ipqs_fraud_score);
+        const delay = typeof node.delay_ms === 'number' && Number.isFinite(node.delay_ms) ? node.delay_ms : null;
+        if ((pure !== null && pure > 85) || (ipqs !== null && ipqs >= 90 && abuse !== null && abuse >= 80)) return 'bad';
+        if ((pure !== null && pure > 65) || (abuse !== null && abuse >= 60) || (delay !== null && delay >= 800)) return 'usable';
+        if (measured(node) || pure !== null) return 'good';
+        return 'unknown';
+    }
+    function dailyLabel(node) {
+        const s = dailyState(node);
+        return dailyNames[s] || dailyNames.unknown;
+    }
+    function dailyNote(node) {
+        if (node && node.daily_grade && node.daily_grade.daily_note) return node.daily_grade.daily_note;
+        return dailyDefaultNotes[dailyState(node)] || '';
+    }
+    const claudeUnsupported = new Set(['CN', 'HK', 'MO', 'RU', 'BY', 'IR', 'KP', 'SY', 'CU']);
+    const claudeLabels = {
+        pass: '✅ 初筛通过',
+        warn: '⚠️ 需人工复核',
+        veto: '❌ 一票否决',
+        unknown: '❔ 待深度复核'
+    };
+    function claudeVerdict(node) {
+        if (!node) return 'unknown';
+        if (node.status === 'pending') return 'unknown';
+        const failedStatus = String(node.status || '').startsWith('❌') ||
+            ['failed', 'timeout', 'error'].includes(String(node.source || ''));
+        const missingIp = ['', '...', '❓', 'Error', 'Failed', 'N/A'].includes(String(node.ip || '').trim());
+        if (failedStatus || missingIp) {
+            if (node.claude_audit && ['veto', 'unknown'].includes(node.claude_audit.verdict)) {
+                return node.claude_audit.verdict;
+            }
+            return failedStatus ? 'veto' : 'unknown';
+        }
+        if (node.claude_audit && claudeLabels[node.claude_audit.verdict]) {
+            return node.claude_audit.verdict;
+        }
+        const cc = country(node);
+        if (cc && claudeUnsupported.has(cc)) return 'veto';
+        if (node.dnsbl_blacklisted === true || node.is_tor === true || node.is_datacenter === true || node.ipqs_veto === true) return 'veto';
+        if (['机房', '数据中心'].includes(String(node.type || '')) || ['机房', '数据中心'].includes(String(node.ip_type || ''))) return 'veto';
+        const pure = number(node.pure_score);
+        if (pure !== null && pure >= 25) return 'veto';
+        return 'unknown';
+    }
+    function claudeLabel(node) {
+        const verdict = claudeVerdict(node);
+        if (node && node.claude_audit && node.claude_audit.label && node.claude_audit.verdict === verdict) {
+            return node.claude_audit.label;
+        }
+        return claudeLabels[verdict] || claudeLabels.unknown;
+    }
+    function filterDaily(nodes, filters, dailyStatusFilter) {
+        const base = filter(nodes, filters);
+        if (!dailyStatusFilter) return base;
+        return base.filter(node => dailyState(node) === dailyStatusFilter);
+    }
+    function filterClaude(nodes, claudeFilter) {
+        const list = Array.isArray(nodes) ? nodes : [];
+        if (!claudeFilter || claudeFilter === 'all') return list;
+        if (claudeFilter === 'pass_or_warn') {
+            return list.filter(node => ['pass', 'warn'].includes(claudeVerdict(node)));
+        }
+        return list.filter(node => claudeVerdict(node) === claudeFilter);
+    }
+    const api = {
+        number, region, country, types, typeLabel, measured, highRisk, lowRisk, state, filter,
+        stateLabel: node => stateNames[state(node)],
+        dailyState, dailyLabel, dailyNote, filterDaily,
+        claudeVerdict, claudeLabel, filterClaude
+    };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.NodeScreening = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

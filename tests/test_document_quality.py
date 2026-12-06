@@ -30,8 +30,8 @@ def test_coffee_trust_is_not_inverted_or_called_pollution():
 
 
 def test_netcoffee_ip_score_page_response_matches_residential_example():
-    row = parse_result("netcoffee", "180.93.115.237", {
-        "ip": "180.93.115.237", "trust_score": 100, "isResidential": True,
+    row = parse_result("netcoffee", "198.51.100.237", {
+        "ip": "198.51.100.237", "trust_score": 100, "isResidential": True,
         "is_datacenter": False, "company_type": "isp", "asn_kind": "residential",
     })
     assert row["status"] == "ok" and row["trust_score"] == 100

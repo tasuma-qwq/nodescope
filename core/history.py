@@ -30,7 +30,11 @@ def _ts_stamp() -> str:
 
 
 def _snapshot_abs_dir() -> Path:
-    return _PROJECT_ROOT / SNAPSHOT_DIR
+    try:
+        from core.paths import runtime_root
+        return runtime_root() / SNAPSHOT_DIR
+    except Exception:
+        return _PROJECT_ROOT / SNAPSHOT_DIR
 
 
 def _rel_path(name: str) -> str:

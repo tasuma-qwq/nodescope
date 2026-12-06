@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 import dns.exception
 import dns.resolver
@@ -17,6 +17,12 @@ DEFAULT_ZONES = [
 _LOOPBACK_NET = ipaddress.ip_network("127.0.0.0/8")
 # Spamhaus "blocked / open resolver" answers (not a listing).
 _BLOCKED_RESOLVER_NET = ipaddress.ip_network("127.255.255.0/24")
+# Pure dynamic/residential ISP outbound-port-25 mail policy codes (PBL / DUL),
+# which are NOT abuse/spam listings and must not black-mark genuine home ISPs.
+_IGNORED_POLICY_CODES: Dict[str, FrozenSet[str]] = {
+    "zen.spamhaus.org": frozenset({"127.0.0.10", "127.0.0.11"}),
+    "dnsbl.sorbs.net": frozenset({"127.0.0.10"}),
+}
 
 
 def _reverse_ipv4(ip: str) -> Optional[str]:
@@ -27,10 +33,21 @@ def _reverse_ipv4(ip: str) -> Optional[str]:
     return ".".join(reversed(str(addr).split(".")))
 
 
-def _is_dnsbl_a_hit(ip_str: str) -> bool:
+def _is_policy_only_code(ip_str: str, zone: str = "") -> bool:
+    norm_zone = str(zone or "").strip().rstrip(".").lower()
+    clean_ip = str(ip_str or "").strip()
+    return clean_ip in _IGNORED_POLICY_CODES.get(norm_zone, frozenset())
+
+
+def _is_dnsbl_a_hit(ip_str: str, zone: str = "") -> bool:
     try:
-        addr = ipaddress.ip_address(ip_str)
-        return addr in _LOOPBACK_NET and addr not in _BLOCKED_RESOLVER_NET
+        clean_ip = str(ip_str or "").strip()
+        addr = ipaddress.ip_address(clean_ip)
+        if addr not in _LOOPBACK_NET or addr in _BLOCKED_RESOLVER_NET:
+            return False
+        if _is_policy_only_code(clean_ip, zone):
+            return False
+        return True
     except (ValueError, TypeError):
         return False
 
@@ -63,11 +80,20 @@ class DNSBLSource:
             query = f"{reversed_ip}.{zone}"
             answers = resolver.resolve(query, "A")
             hit = False
+            saw_policy_only = False
+            saw_untrusted = False
             for rdata in answers:
-                if _is_dnsbl_a_hit(rdata.to_text().strip()):
+                ip_text = rdata.to_text().strip()
+                if _is_dnsbl_a_hit(ip_text, zone):
                     hit = True
                     break
+                if _is_policy_only_code(ip_text, zone):
+                    saw_policy_only = True
+                else:
+                    saw_untrusted = True
             if not hit:
+                if saw_policy_only and not saw_untrusted:
+                    return (None, None, "clear")
                 # Blocked resolvers and unexpected positive DNS responses
                 # cannot establish that an address is absent from a list.
                 return (None, None, "unknown")
