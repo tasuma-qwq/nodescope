@@ -141,6 +141,9 @@ def parse_result(source, ip, payload):
                 return row
             row["risk_score"] = score(table.get("fraud score"))
             row["ip_type"] = network_type(table.get("usage type"))
+            as_usage = network_type(table.get("as usage type"))
+            if as_usage:
+                row["asn_type"] = f"ASN: {as_usage}"
     if any(row[key] is not None for key in ("risk_score", "trust_score", "ip_type")):
         row["status"], row["reason"] = "ok", ""
         if source == "ipinfo":

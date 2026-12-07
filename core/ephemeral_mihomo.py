@@ -188,6 +188,25 @@ def _clean_proxy_groups(
     return cleaned
 
 
+def _to_plain_builtin(value: Any) -> Any:
+    """Recursively normalize ruamel.yaml round-trip subclasses into plain Python builtins for PyYAML safe_dump."""
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    if isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        return float(value)
+    if isinstance(value, str):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _to_plain_builtin(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_plain_builtin(item) for item in value]
+    return str(value)
+
+
 def build_ephemeral_config(
     all_proxies: List[Dict[str, Any]],
     target_names: List[str],
@@ -200,7 +219,10 @@ def build_ephemeral_config(
     """Build a loopback-only, no-TUN Mihomo config with per-node mixed listeners."""
     if len(target_names) != len(listener_ports):
         raise ValueError("target_names and listener_ports must have the same length")
-    proxies = copy.deepcopy(all_proxies)
+    plain_proxies = _to_plain_builtin(all_proxies)
+    plain_groups = _to_plain_builtin(proxy_groups) if proxy_groups is not None else None
+    proxies = copy.deepcopy(plain_proxies) if isinstance(plain_proxies, list) else []
+    target_names = [str(name) for name in target_names]
     proxy_names: Set[str] = set()
     for proxy in proxies:
         if not isinstance(proxy, dict):
@@ -211,7 +233,7 @@ def build_ephemeral_config(
         if interface_name and not proxy.get("interface-name") and not proxy.get("dialer-proxy"):
             proxy["interface-name"] = interface_name
 
-    cleaned_groups = _clean_proxy_groups(proxy_groups, proxy_names)
+    cleaned_groups = _clean_proxy_groups(plain_groups, proxy_names)
 
     listeners = [
         {

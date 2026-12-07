@@ -483,6 +483,68 @@ def test_claude_checker_retries_429_never_caches_failures_and_matches_proxy_conf
     assert audited[0]["claude_audit"]["claude_endpoint"]["ip_match"] is True
 
 
+def test_free_tier_ipapi_is_backfills_flags_from_netcoffee_and_ephemeral_handles_ruamel_types():
+    from ruamel.yaml import YAML as RYAML
+    import yaml as pyyaml
+    from core.ephemeral_mihomo import build_ephemeral_config
+    from core.claude_purity import ClaudePurityChecker, build_neighbor_ips
+
+    # 1. ruamel.yaml round-trip subclasses (ScalarInt, DoubleQuotedScalarString, CommentedMap) dump cleanly via PyYAML safe_dump
+    parsed = RYAML().load(
+        'proxies:\n  - name: "HK 01"\n    type: vmess\n    server: example.com\n    port: 443\n    alterId: 0\n    ws-opts:\n      path: "/ws"\n'
+    )
+    cfg = build_ephemeral_config(
+        list(parsed["proxies"]), ["HK 01"], [45001], "127.0.0.1:45002", "sec"
+    )
+    dumped = pyyaml.safe_dump(cfg, allow_unicode=True, sort_keys=False)
+    assert "alterId: 0" in dumped and "HK 01" in dumped
+
+    # 2. Free-tier api.ipapi.is (missing boolean risk flags) backfills verified flags from ip.net.coffee lookup
+    ip = "8.8.4.99"
+
+    async def free_tier_requester(method, url, *, json_body=None, expect_json=True, proxy=None, timeout=10.0):
+        if "ipinfo.io" in url:
+            return 200, {"ip": ip, "country": "US", "timezone": "America/New_York", "anycast": False}
+        if "ip-api.com/batch" in url:
+            return 200, [
+                {"status": "success", "query": item["query"], "countryCode": "US", "timezone": "America/New_York", "proxy": False, "hosting": False}
+                for item in (json_body or [])
+            ]
+        if "api.ipapi.is" in url:
+            return 200, {
+                "ip": ip,
+                "company": "Example Fiber ISP",
+                "asn": "AS64512 Example Fiber",
+                "country": "United States",
+                "timezone": "America/New_York",
+                "docs": "https://ipapi.is/free-tier.html?ref=api",
+            }
+        if "ip.net.coffee/api/ip/lookup" in url:
+            return 200, {
+                "ip": ip,
+                "is_proxy": False,
+                "is_vpn": False,
+                "is_datacenter": False,
+                "is_tor": False,
+                "is_abuser": False,
+                "company_type": "isp",
+                "company_name": "Example Fiber ISP",
+                "asn": 64512,
+                "asOrganization": "Example Fiber",
+                "asn_kind": "residential",
+            }
+        if "rdap.org" in url:
+            return 200, {"startAddress": "8.8.4.0", "endAddress": "8.8.4.255", "handle": "NET-99", "name": "FIBER-NET"}
+        return 404, None
+
+    checker = ClaudePurityChecker(requester=free_tier_requester, retry_base_delay=0.0, chunk_delay=0.0)
+    res = asyncio.run(checker.check_standalone_ip(ip, include_quality_sources=False))
+    assert res["deep_checked"] is True
+    assert res["verdict"] == "pass"
+    assert res["timezone_consistent"] is True
+    assert ip in checker._raw_cache
+
+
 # ---------------------------------------------------------------------------
 # 4. core/sources/dnsbl.py — PBL / DUL policy codes vs real listings
 # ---------------------------------------------------------------------------

@@ -461,21 +461,56 @@ try {
                 $hasRiskFlags = $true
             }
         }
+        $flagSrc = $ipapis
+        if (-not $hasRiskFlags) {
+            try {
+                $nc = Invoke-RestMethod -Uri "https://ip.net.coffee/api/ip/lookup/$IP" -Headers @{ "User-Agent" = "Mozilla/5.0" } -TimeoutSec 10
+                if ($nc -and "$($nc.ip)".Trim() -eq $IP) {
+                    foreach ($rk in @("is_proxy", "is_vpn", "is_datacenter", "is_tor")) {
+                        if ($nc.PSObject.Properties.Name -contains $rk -and ($nc.$rk -is [bool])) {
+                            $hasRiskFlags = $true
+                        }
+                    }
+                    if ($hasRiskFlags) {
+                        $flagSrc = $nc
+                        if ($nc.company_type -and ("$($nc.company_type)".ToLowerInvariant() -notin @("isp", "business"))) {
+                            Add-UniqueItem $warnings "跨库显示 Company 类型为 '$($nc.company_type)'（警惕 hosting/proxy 归属）"
+                        }
+                        if ($nc.asn_kind -and ("$($nc.asn_kind)".ToLowerInvariant() -notin @("isp", "residential"))) {
+                            Add-UniqueItem $warnings "跨库显示 ASN 类型为 '$($nc.asn_kind)' 而非 'isp/residential'"
+                        }
+                    }
+                }
+            } catch {}
+        }
         if ($hasRiskFlags) {
             $hasValidIpApiIs = $true
             $reachableSources++
             Write-Line ("  Flags    : proxy={0} | vpn={1} | datacenter={2} | tor={3} | abuser={4} | crawler={5}" -f `
-                $ipapis.is_proxy, $ipapis.is_vpn, $ipapis.is_datacenter, $ipapis.is_tor, $ipapis.is_abuser, $ipapis.is_crawler)
-            if ($ipapis.is_proxy -eq $true) { Add-UniqueItem $vetoReasons "ipapi.is 标红 is_proxy=true" }
-            if ($ipapis.is_vpn -eq $true) { Add-UniqueItem $vetoReasons "ipapi.is 标红 is_vpn=true" }
-            if ($ipapis.is_datacenter -eq $true) { Add-UniqueItem $vetoReasons "ipapi.is 标红 is_datacenter=true" }
-            if ($ipapis.is_tor -eq $true) { Add-UniqueItem $vetoReasons "ipapi.is 标红 is_tor=true" }
-            if ($ipapis.PSObject.Properties.Name -contains "is_abuser" -and $ipapis.is_abuser -eq $true) {
-                Add-UniqueItem $warnings "ipapi.is 标红 is_abuser=true（存在历史滥用记录）"
+                $flagSrc.is_proxy, $flagSrc.is_vpn, $flagSrc.is_datacenter, $flagSrc.is_tor, $flagSrc.is_abuser, $flagSrc.is_crawler)
+            if ($flagSrc.is_proxy -eq $true) { Add-UniqueItem $vetoReasons "跨库风控标红 is_proxy=true" }
+            if ($flagSrc.is_vpn -eq $true) { Add-UniqueItem $vetoReasons "跨库风控标红 is_vpn=true" }
+            if ($flagSrc.is_datacenter -eq $true) { Add-UniqueItem $vetoReasons "跨库风控标红 is_datacenter=true" }
+            if ($flagSrc.is_tor -eq $true) { Add-UniqueItem $vetoReasons "跨库风控标红 is_tor=true" }
+            if ($flagSrc.PSObject.Properties.Name -contains "is_abuser" -and $flagSrc.is_abuser -eq $true) {
+                Add-UniqueItem $warnings "跨库风控标红 is_abuser=true（存在历史滥用记录）"
             }
         } else {
             Add-UniqueItem $warnings "ipapi.is 响应缺少核心风险布尔标记（is_proxy/is_datacenter）"
         }
+
+        try {
+            $scamResp = Invoke-WebRequest -Uri "https://scamalytics.com/ip/$IP" -Headers @{ "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" } -UseBasicParsing -TimeoutSec 10
+            if ($scamResp.StatusCode -eq 200 -and $scamResp.Content -match '(?i)Fraud Score:\s*(\d+(?:\.\d+)?)\b') {
+                $scamScore = [double]$Matches[1]
+                Write-Line ("  Scamalytics: Fraud Score = {0} / 100" -f $scamScore)
+                if ($scamScore -ge 15) {
+                    Add-UniqueItem $vetoReasons "Scamalytics 欺诈分 $scamScore >= 15（Claude 红线要求 < 15）"
+                } elseif ($scamScore -gt 10) {
+                    Add-UniqueItem $warnings "Scamalytics 欺诈分 $scamScore（建议 <= 10 更稳妥）"
+                }
+            }
+        } catch {}
 
         if ($ipapis.asn -and -not ($ipapis.asn -is [string]) -and $ipapis.asn.type -and "$($ipapis.asn.type)".ToLowerInvariant() -ne "isp") {
             Add-UniqueItem $warnings "ipapi.is 显示 ASN 类型为 '$($ipapis.asn.type)' 而非 'isp'"

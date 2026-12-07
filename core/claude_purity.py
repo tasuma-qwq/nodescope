@@ -509,6 +509,8 @@ def evaluate_claude_audit(
                     add_veto(f"IP2Location 风险分 {rscore:g} >= 50")
                 if itype == "数据中心":
                     add_veto("IP2Location 判定为数据中心（DCH）")
+                elif "数据中心" in str(row.get("asn_type") or ""):
+                    add_warn("IP2Location 显示 Usage Type 为 ISP，但底层 AS Usage Type 为数据中心/托管（DCH）")
             elif src == "ippure":
                 if rscore is not None and rscore >= 25:
                     add_veto(f"IPPure 风险分 {rscore:g} >= 25")
@@ -1015,9 +1017,43 @@ class ClaudePurityChecker:
             timeout=10.0,
             retry_on_error_payload=True,
         )
-        if status == 200 and isinstance(data, dict) and _is_valid_ipapi_is(data):
+        if status != 200 or not isinstance(data, dict) or not data or data.get("error"):
+            return None
+        if _is_valid_ipapi_is(data):
             return data
-        return None
+
+        # Free-tier api.ipapi.is (2026+) omits boolean risk flags (`is_proxy` /
+        # `is_datacenter`) while returning valid ASN/company/timezone metadata.
+        # Backfill verified boolean flags from Net.Coffee's public IP lookup API.
+        merged = dict(data)
+        nc_status, nc = await self._request_with_retry(
+            "GET",
+            f"https://ip.net.coffee/api/ip/lookup/{ip}",
+            timeout=8.0,
+        )
+        if (
+            nc_status == 200
+            and isinstance(nc, dict)
+            and str(nc.get("ip") or "").strip() == ip
+            and _is_valid_ipapi_is(nc)
+        ):
+            for flag_key in ("is_proxy", "is_vpn", "is_datacenter", "is_tor", "is_abuser", "is_crawler"):
+                if isinstance(nc.get(flag_key), bool):
+                    merged[flag_key] = nc[flag_key]
+            comp_type = str(nc.get("company_type") or "").strip().lower()
+            comp_name = str(nc.get("company_name") or (merged.get("company") if isinstance(merged.get("company"), str) else "") or "").strip()
+            if comp_type and not isinstance(merged.get("company"), dict):
+                merged["company"] = {"name": comp_name, "type": comp_type}
+            asn_kind = str(nc.get("asn_kind") or "").strip().lower()
+            if asn_kind and not isinstance(merged.get("asn"), dict):
+                raw_asn = nc.get("asn")
+                asn_org = str(nc.get("asOrganization") or (merged.get("asn") if isinstance(merged.get("asn"), str) else "") or "").strip()
+                merged["asn"] = {
+                    "asn": raw_asn if isinstance(raw_asn, int) else None,
+                    "org": asn_org,
+                    "type": "isp" if asn_kind == "residential" else asn_kind,
+                }
+        return merged if _is_valid_ipapi_is(merged) else data
 
     async def _fetch_rdap(self, ip: str) -> Optional[Dict[str, Any]]:
         for url in (

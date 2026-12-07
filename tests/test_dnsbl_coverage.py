@@ -102,3 +102,38 @@ def test_blocked_resolver_answer_is_unknown_not_clear(monkeypatch):
     assert result["status"] == "unknown"
     assert result["checked_zones"] == []
     assert result["unknown_zones"] == ["blocked.test"]
+
+
+def test_fake_ip_hijack_falls_back_to_doh_for_true_clear_and_hit(monkeypatch):
+    class FakeIpAnswer:
+        def to_text(self):
+            return "198.18.1.114"
+
+    class FakeIpResolver:
+        timeout = None
+        lifetime = None
+
+        def resolve(self, _query, record_type):
+            assert record_type == "A"
+            return [FakeIpAnswer()]
+
+    monkeypatch.setattr(dnsbl.dns.resolver, "Resolver", FakeIpResolver)
+    source = DNSBLSource(zones=["clear-doh.test", "hit-doh.test", "blocked-doh.test"])
+
+    def fake_doh_json(qname, qtype):
+        if qname.endswith("clear-doh.test"):
+            return {"Status": 3}
+        if qname.endswith("hit-doh.test"):
+            if qtype == "A":
+                return {"Status": 0, "Answer": [{"type": 1, "data": "127.0.0.2"}]}
+            return {"Status": 0, "Answer": [{"type": 16, "data": '"Listed on SBL"'}]}
+        return {"Status": 0, "Answer": [{"type": 1, "data": "127.255.255.254"}]}
+
+    monkeypatch.setattr(source, "_doh_json", fake_doh_json)
+    result = _run_check(source)
+
+    assert result["status"] == "hit"
+    assert result["hits"] == ["hit-doh.test"]
+    assert result["reasons"] == {"hit-doh.test": "Listed on SBL"}
+    assert result["checked_zones"] == ["clear-doh.test", "hit-doh.test"]
+    assert result["unknown_zones"] == ["blocked-doh.test"]

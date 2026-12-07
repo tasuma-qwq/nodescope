@@ -502,15 +502,23 @@ test('auto-detect on init(), visual telemetry helpers, checkMyIp, WebRTC probe a
     app.closeIpCheckCard();
     assert.equal(app.ipCheckCard(), null);
 
-    // 2. When /api/nodes already has existing batch nodes, init() does NOT auto-trigger check-my-ip
+    // 2. When /api/nodes already has existing batch nodes, init() (even if invoked twice concurrently) does NOT auto-trigger check-my-ip
     const existingCalls = [];
     const appWithNodes = model(async url => {
         existingCalls.push(url);
-        if (url === '/api/nodes') return { ok: true, status: 200, json: async () => ({ nodes: [node(1, { geo: 'Los Angeles, US', delay_ms: 80 }), node(2, { geo: 'Tokyo, JP', type: '机房', is_datacenter: true, pure_score: '70%', delay_ms: 160 })], is_running: false }) };
+        if (url === '/api/nodes') {
+            await new Promise(resolve => setTimeout(resolve, 15));
+            return { ok: true, status: 200, json: async () => ({ nodes: [node(1, { geo: 'Los Angeles, US', delay_ms: 80 }), node(2, { geo: 'Tokyo, JP', type: '机房', is_datacenter: true, pure_score: '70%', delay_ms: 160 })], is_running: false }) };
+        }
         return { ok: true, status: 200, json: async () => ({ items: [], node_count: 2 }) };
     }, { window: { addEventListener() {} } });
-    await appWithNodes.init();
-    assert.equal(existingCalls.includes('/api/check-my-ip'), false, 'existing batch results skip auto IP probe');
+    const p1 = appWithNodes.init();
+    const p2 = appWithNodes.init();
+    assert.equal(p1, p2, 'concurrent init() calls share the same boot promise');
+    await Promise.all([p1, p2]);
+    assert.equal(existingCalls.includes('/api/check-my-ip'), false, 'existing batch results skip auto IP probe even under double init');
+    assert.equal(existingCalls.filter(u => u === '/api/nodes').length, 1, '/api/nodes fetched exactly once');
+    assert.equal(existingCalls.filter(u => u === '/api/history').length, 1, '/api/history fetched exactly once');
 
     // Fleet distribution, ISP split, region toggle & inline bar widths
     const dist = appWithNodes.fleetDistribution();
@@ -538,8 +546,11 @@ test('HTML template optional chaining, visual telemetry architecture and CSS cra
     assert.ok(html.split(/\r?\n/).length <= 540, 'index.html stays <= 540 lines');
     assert.ok(css.split(/\r?\n/).length <= 580, 'style.css stays <= 580 lines');
 
-    // Zero cold-start text tutorial cards & zero B-version boxy card grid
+    // Zero cold-start text tutorial cards, zero B-version boxy card grid, zero duplicate x-init="init()"
     assert.doesNotMatch(html, /guide-my-ip|guide-current-sub|guide-omnibox|guide-grid|card-grid|node-grid|data-node-card/);
+    assert.doesNotMatch(html, /x-init="init\(\)"/);
+    assert.doesNotMatch(html, /极净 0-15/);
+    assert.match(html, /<div class="spectrum-scale"><span>极净<\/span><span>纯净<\/span><span>一般<\/span><span>偏高<\/span><span>高危<\/span><\/div>/);
     assert.doesNotMatch(css, /\.guide-grid|\.guide-card|\.card-grid|\.node-grid|\.node-card/);
 
     // Release & portable self-test contracts + visual telemetry elements
@@ -593,4 +604,5 @@ test('HTML template optional chaining, visual telemetry architecture and CSS cra
     assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
     assert.match(css, /font-variant-numeric:\s*tabular-nums/);
     assert.match(css, /repeat\(32,\s*1fr\)/);
+    assert.match(css, /\.ip-snapshot-strip\s+\.inline-meter\s*\{\s*width:\s*auto/);
 });

@@ -157,8 +157,14 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
     border: 1px solid var(--border-card);
     border-radius: 11px;
 }
-.ip-skeleton-board { padding: 18px 20px; display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 20px; align-items: center; }
-.skeleton-hero { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.ip-dashboard {
+    transition: opacity 180ms ease, transform 220ms var(--ease-out);
+}
+@starting-style {
+    .ip-dashboard { opacity: 0; transform: translateY(4px); }
+}
+.ip-skeleton-board { padding: 18px 20px; display: grid; grid-template-columns: 214px minmax(0, 1fr); gap: 22px; align-items: center; }
+.skeleton-hero { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .skeleton-body { display: flex; flex-direction: column; gap: 10px; }
 .skeleton-title-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-primary); }
 .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); animation: pulse-op 1.2s ease-in-out infinite; }
@@ -182,7 +188,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 }
 .snap-ip { font-size: 13.5px; color: var(--text-primary); }
 .snap-geo { font-size: 12px; color: var(--text-secondary); }
-.snap-meter { margin-left: 4px; }
+.snap-meter { margin-left: 4px; width: auto; flex: 0 0 auto; }
 .snap-score { font-size: 12px; color: var(--text-primary); }
 .snap-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
 
@@ -237,7 +243,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
     transform: translateX(-50%);
     transition: left 240ms var(--ease-out);
 }
-.spectrum-scale { margin-top: 5px; display: flex; justify-content: space-between; font-size: 9.5px; color: var(--text-muted); white-space: nowrap; gap: 3px; }
+.spectrum-scale { margin-top: 5px; display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); white-space: nowrap; gap: 4px; }
 
 /* Right Identity & 4-Node Topology Pipeline */
 .ip-identity-col { min-width: 0; display: flex; flex-direction: column; gap: 9px; }
@@ -265,9 +271,9 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .pipe-node:not(:last-child)::after {
     content: "→";
     position: absolute;
-    right: -11px;
+    left: calc(100% + 7px);
     top: 50%;
-    transform: translateY(-50%);
+    transform: translate(-50%, -50%);
     font-size: 11px;
     color: var(--text-muted);
     pointer-events: none;
@@ -376,6 +382,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .view-tools { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .filter-input { width: 154px; height: 26px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border-card); background: var(--bg-surface); color: var(--text-primary); font-size: 12px; outline: none; transition: border-color 140ms ease; }
 .filter-input:focus { border-color: rgba(255, 255, 255, 0.24); }
+.audit-note { margin: -4px 0 0; font-size: 12px; color: var(--text-secondary); }
 .no-match { text-align: center; color: var(--text-muted); padding: 32px 0; margin: 0; font-size: 13px; }
 
 /* Aligned Linear Visual Telemetry Rows */
@@ -388,6 +395,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
     padding: 0 13px;
 }
 .telemetry-head { height: 32px; background: var(--bg-canvas); border-bottom: 1px solid var(--border-chrome); font-size: 11px; color: var(--text-muted); font-weight: 500; }
+.telemetry-head span:last-child { text-align: right; }
 .telemetry-row { min-height: 44px; padding-top: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border-chrome); cursor: pointer; transition: background-color 120ms ease; }
 .telemetry-row:last-child { border-bottom: 0; }
 .telemetry-row.is-selected { background: rgba(255, 255, 255, 0.025); }
@@ -400,6 +408,7 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .row-ip { font-size: 12.5px; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .inline-meter { display: inline-flex; align-items: center; gap: 7px; width: 100%; }
+.ip-snapshot-strip .inline-meter { width: auto; }
 .meter-track { width: 76px; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); overflow: hidden; flex-shrink: 0; display: block; }
 .delay-meter .meter-track { width: 48px; }
 .meter-fill { display: block; height: 100%; border-radius: 999px; transition: width 220ms var(--ease-out); }
@@ -414,12 +423,17 @@ button:disabled { opacity: 0.42; cursor: not-allowed; }
 .col-verdict { display: flex; justify-content: flex-end; }
 
 /* Slide-Over Visual Detail Sheet & Modals */
-.sheet-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.45); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); display: flex; justify-content: flex-end; }
-.detail-sheet { width: min(470px, 100vw); height: 100%; background: var(--bg-surface); border-left: 1px solid var(--border-card); padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 13px; }
+.sheet-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.45); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); display: flex; justify-content: flex-end; transition: opacity 180ms ease; }
+.detail-sheet { width: min(470px, 100vw); height: 100%; background: var(--bg-surface); border-left: 1px solid var(--border-card); padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 13px; transition: transform 240ms var(--ease-out), opacity 180ms ease; }
+@starting-style {
+    .sheet-backdrop { opacity: 0; }
+    .detail-sheet { opacity: 0; transform: translateX(24px); }
+}
 .sheet-head, .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .sheet-title, .modal-head h3 { margin: 0; font-size: 14.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-actions, .modal-head-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .sheet-hero { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border-radius: 9px; background: var(--bg-canvas); border: 1px solid var(--border-chrome); }
+.sheet-hero .ip-radial-col { width: 112px; flex-shrink: 0; }
 .sheet-identity { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .sheet-ip { font-size: 17px; color: var(--text-primary); }
 .sheet-sub { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }

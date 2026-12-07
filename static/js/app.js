@@ -174,6 +174,8 @@ function app() {
         myIpWebrtc: null,
         myIpWebrtcError: '',
         _webrtcPromise: null,
+        _initPromise: null,
+        _existingResultsPromise: null,
         initialBooting: false,
         ipCardCollapsed: false,
         claudeAuditing: false,
@@ -213,13 +215,14 @@ function app() {
 
         // Initialize workspace & auto-detect current egress IP in browser (ippure-style)
         init() {
+            if (this._initPromise) return this._initPromise;
             const hasWindow = typeof window !== 'undefined';
             if (hasWindow) {
                 this.initialBooting = true;
             }
             this.loadHistory();
             this.loadCurrentSubscription();
-            const bootPromise = this.loadExistingResults().then(() => {
+            this._initPromise = this.loadExistingResults().then(() => {
                 if (hasWindow && !this.nodes.length && !this.isRunning && !this.isStarting && !this.isStopping && !this.myIpResult && !this.claudeIpResult) {
                     return this.checkMyIp({ auto: true });
                 }
@@ -237,7 +240,7 @@ function app() {
                     }
                 });
             }
-            return bootPromise;
+            return this._initPromise;
         },
 
         ensureManualEditor() {
@@ -307,29 +310,32 @@ function app() {
         trendError: '',
 
         // Methods
-        async loadExistingResults() {
-            if (this.existingResultsLoaded) return;
+        loadExistingResults() {
+            if (this._existingResultsPromise) return this._existingResultsPromise;
             this.existingResultsLoaded = true;
-            try {
-                const response = await fetch('/api/nodes');
-                const data = await readApiResponse(response);
-                if (!response.ok || this.isStarting || this.isRunning || !Array.isArray(data.nodes)) return;
-                this.nodes = data.nodes;
-                this.selected = [];
-                if (data.is_running || data.is_stopping) {
-                    this.total = data.nodes.length;
-                    this.progress = data.nodes.filter(node => node.status !== 'pending').length;
-                    this.isRunning = Boolean(data.is_running);
-                    this.isStopping = Boolean(data.is_stopping);
-                    if (data.is_stopping) {
-                        this.currentNode = '正在停止并恢复配置…';
+            this._existingResultsPromise = (async () => {
+                try {
+                    const response = await fetch('/api/nodes');
+                    const data = await readApiResponse(response);
+                    if (!response.ok || this.isStarting || this.isRunning || !Array.isArray(data.nodes)) return;
+                    this.nodes = data.nodes;
+                    this.selected = [];
+                    if (data.is_running || data.is_stopping) {
+                        this.total = data.nodes.length;
+                        this.progress = data.nodes.filter(node => node.status !== 'pending').length;
+                        this.isRunning = Boolean(data.is_running);
+                        this.isStopping = Boolean(data.is_stopping);
+                        if (data.is_stopping) {
+                            this.currentNode = '正在停止并恢复配置…';
+                        }
+                        this.showProgress = true;
+                        this.connectSSE();
                     }
-                    this.showProgress = true;
-                    this.connectSSE();
+                } catch (e) {
+                    this.error = '暂时无法恢复上次结果，可点击检测当前订阅重新检测。';
                 }
-            } catch (e) {
-                this.error = '暂时无法恢复上次结果，可点击检测当前订阅重新检测。';
-            }
+            })();
+            return this._existingResultsPromise;
         },
 
         filteredNodes() {
@@ -842,12 +848,19 @@ function app() {
             const asnHint = String(audit?.ipapi_is_summary?.asn || '') + ' ' + String(audit?.ipapi_is_summary?.company || '');
             let ispTypePill = '';
             let ispTypeTone = 'pill-muted';
+            const nonResPrimary = /非住宅/.test(String(raw.ip_attr || raw.type || ''));
+            const dchAsn = qualityRows.some(r => /数据中心|hosting/i.test(String(r?.asn_type || '')));
             if (kinds.includes('datacenter') || raw.is_datacenter === true || /\[hosting\]/i.test(asnHint)) {
                 ispTypePill = '机房 IDC';
                 ispTypeTone = 'pill-veto';
             } else if (kinds.includes('residential')) {
-                ispTypePill = '住宅 ISP';
-                ispTypeTone = 'pill-pass';
+                if (nonResPrimary || dchAsn) {
+                    ispTypePill = '固网 ISP (分歧)';
+                    ispTypeTone = 'pill-warn';
+                } else {
+                    ispTypePill = '住宅 ISP';
+                    ispTypeTone = 'pill-pass';
+                }
             } else if (kinds.includes('mobile')) {
                 ispTypePill = '移动 ISP';
                 ispTypeTone = 'pill-pass';
@@ -1616,6 +1629,9 @@ function app() {
                     return;
                 }
                 this.myIpResult = data;
+                if (opts && opts.auto && this.nodes.length > 0) {
+                    this.ipCardCollapsed = true;
+                }
                 this.myIpChecking = false;
                 if (data && data.ip && !['❓', '...', 'N/A', 'Error'].includes(String(data.ip))) {
                     this._webrtcPromise = this.runWebrtcForIp(String(data.ip));

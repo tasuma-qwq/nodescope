@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-07
+
+- 全新可视化纯净度大盘与遥测列表：打开面板自动检测当前出口 IP（240° 圆弧仪表、5 段风险光谱游标、WebRTC/HTTP/DNS/Claude 四节点泄漏拓扑流、多源进度条含 15% 红线刻度、`/24` 32 格邻居热力格、7 库 DNSBL 矩阵）；批量订阅配备三联光谱分布条、Linear 行内遥测进度条与右侧滑出详情抽屉。
+- 现网真实性加固：DNSBL 在本机 UDP/53 被 Clash/Mihomo Fake-IP（`198.18.0.0/15`）劫持时自动回退加密 DoH（`application/dns-json`）；`api.ipapi.is` 免费精简层自动通过公开跨库接口回填布尔风控标记；隔离 `EphemeralMihomoRunner` 兼容 `ruamel.yaml` 子类安全导出。
 
 - 第一性原理精简重构：剥离默认安装中 50MB 的未用 `playwright` 强依赖并退役旧入口 `clash_automator.py`；抽取统一批量检测引擎 `core/batch_runner.py` 与打包路径层 `core/paths.py`。
 - 新增双标准分栏：**「🟢 日常可用测试」**默认采用宽松实用分级（机房/广播/共享属机场常态，仅不可达、DNSBL 黑名单、Tor 或污染度 `> 85%` 标红），**「🟣 Claude 严选专栏」**独立执行 9 项防封红线（`ipinfo.io`、同 `/24` 与相邻 `/24` 邻居连坐抽检、`ipapi.is`、RDAP 遗留段核验、跨库时区分裂计算、5 大公开源阈值、支持地区拦截与五站直达链接），同时提供免代理单 IP 快速初筛框。
